@@ -13,11 +13,23 @@ import {
   Flag,
   Pencil,
   X,
+  Check,
+  Award,
 } from 'lucide-react';
-import type { AuthUser, PostItem, PublicProfile } from '../types.ts';
-import { api, formatCompactNumber } from '../lib/api.ts';
+import type { ActiveBadge, AuthUser, PostItem, PublicProfile } from '../types.ts';
+import { compressImageToDataUrl, formatCompactNumber } from '../lib/api.ts';
+import {
+  fetchPublicProfile,
+  setActiveVerificationBadge,
+  submitModerationReport,
+  toggleBlockUser,
+  toggleFollowUser,
+  toggleMuteUser,
+  toggleUserNotify,
+  updateMyProfile,
+} from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
-import { VerificationBadges } from './LxyaBrand.tsx';
+import { BADGE_META, VerificationBadges } from './LxyaBrand.tsx';
 import { PostCard } from './PostCard.tsx';
 
 type ProfileTab = 'posts' | 'replies' | 'media' | 'reposts' | 'likes';
@@ -36,7 +48,7 @@ export function ProfileView({
   currentUser: AuthUser | null;
   onRequireAuth: () => void;
   onOpenProfile: (username: string) => void;
-  onOpenChatWithUser: (userId: number) => void;
+  onOpenChatWithUser: (target: { id: string; username: string; display_name: string; avatar_url: string }) => void;
   onQuotePost: (post: PostItem) => void;
   onUserUpdated: (user: AuthUser) => void;
   onToast: (msg: string) => void;
@@ -44,9 +56,6 @@ export function ProfileView({
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [tab, setTab] = useState<ProfileTab>('posts');
   const [posts, setPosts] = useState<PostItem[]>([]);
-  const [replies, setReplies] = useState<
-    Array<{ id: number; post_id: number; text: string; created_at: string; post_text: string; post_author_username: string }>
-  >([]);
   const [loading, setLoading] = useState(true);
 
   const [editOpen, setEditOpen] = useState(false);
@@ -57,19 +66,14 @@ export function ProfileView({
   const [editPrivate, setEditPrivate] = useState(false);
   const [editAvatar, setEditAvatar] = useState('');
   const [editBanner, setEditBanner] = useState('');
+  const [editActiveBadge, setEditActiveBadge] = useState<ActiveBadge>('none');
 
   const loadProfile = () => {
     setLoading(true);
-    api
-      .get<{
-        profile: PublicProfile;
-        posts: PostItem[];
-        replies: typeof replies;
-      }>(`/api/users/${encodeURIComponent(username)}?tab=${tab}`)
+    fetchPublicProfile(username, currentUser?.id ?? null, tab)
       .then((res) => {
         setProfile(res.profile);
         setPosts(res.posts);
-        setReplies(res.replies || []);
       })
       .catch(() => setProfile(null))
       .finally(() => setLoading(false));
@@ -77,7 +81,7 @@ export function ProfileView({
 
   useEffect(() => {
     loadProfile();
-  }, [username, tab]);
+  }, [username, tab, currentUser?.id]);
 
   const isMe = Boolean(currentUser && profile && currentUser.id === profile.id);
 
@@ -90,23 +94,42 @@ export function ProfileView({
     setEditPrivate(profile.is_private);
     setEditAvatar(profile.avatar_url);
     setEditBanner(profile.banner_url);
+    setEditActiveBadge(currentUser?.active_badge || profile.active_badge);
     setEditOpen(true);
   };
 
-  const handleFileRead = (e: React.ChangeEvent<HTMLInputElement>, setter: (v: string) => void) => {
+  const handleFileRead = async (e: React.ChangeEvent<HTMLInputElement>, setter: (v: string) => void, maxW = 600) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setter(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageToDataUrl(file, maxW, 0.74);
+      setter(compressed);
+    } catch (err) {
+      onToast((err as Error).message);
+    }
+  };
+
+  const handleSelectActiveBadge = async (choice: ActiveBadge) => {
+    if (!currentUser) return;
+    try {
+      const updated = await setActiveVerificationBadge(currentUser, choice);
+      onUserUpdated(updated);
+      setProfile((p) => (p ? { ...p, active_badge: choice } : null));
+      onToast(
+        choice === 'none'
+          ? 'Verification mark hidden'
+          : `Active mark switched to ${BADGE_META[choice].shortLabel}`
+      );
+    } catch (err) {
+      onToast((err as Error).message);
+    }
   };
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currentUser) return;
     try {
-      const res = await api.patch<{ user: AuthUser }>('/api/profile', {
+      const updated = await updateMyProfile(currentUser, {
         display_name: editName,
         bio: editBio,
         website: editWebsite,
@@ -114,8 +137,9 @@ export function ProfileView({
         is_private: editPrivate,
         avatar_url: editAvatar,
         banner_url: editBanner,
+        active_badge: editActiveBadge,
       });
-      onUserUpdated(res.user);
+      onUserUpdated(updated);
       setEditOpen(false);
       loadProfile();
       onToast('Profile updated');
@@ -128,7 +152,13 @@ export function ProfileView({
     if (!currentUser) return onRequireAuth();
     if (!profile) return;
     try {
-      const res = await api.post<{ status: string; followers_count: number }>(`/api/users/${profile.id}/follow`);
+      const res = await toggleFollowUser(currentUser, {
+        id: profile.id,
+        username: profile.username,
+        display_name: profile.display_name,
+        avatar_url: profile.avatar_url,
+        is_private: profile.is_private,
+      });
       setProfile((p) =>
         p
           ? {
@@ -149,9 +179,9 @@ export function ProfileView({
     if (!currentUser) return onRequireAuth();
     if (!profile) return;
     try {
-      const res = await api.post<{ notifications_enabled: boolean }>(`/api/users/${profile.id}/notify`);
-      setProfile((p) => (p ? { ...p, notifications_enabled: res.notifications_enabled } : null));
-      onToast(res.notifications_enabled ? 'Post alerts enabled' : 'Post alerts muted');
+      const next = await toggleUserNotify(currentUser.id, profile.id);
+      setProfile((p) => (p ? { ...p, notifications_enabled: next } : null));
+      onToast(next ? 'Post alerts enabled' : 'Post alerts muted');
     } catch (err) {
       onToast((err as Error).message);
     }
@@ -160,25 +190,26 @@ export function ProfileView({
   const handleBlock = async () => {
     if (!currentUser) return onRequireAuth();
     if (!profile) return;
-    const res = await api.post<{ blocked: boolean }>(`/api/users/${profile.id}/block`);
-    setProfile((p) => (p ? { ...p, is_blocked: res.blocked, is_following: false } : null));
-    onToast(res.blocked ? `Blocked @${profile.username}` : `Unblocked @${profile.username}`);
+    const blocked = await toggleBlockUser(currentUser.id, profile.id, profile.username);
+    setProfile((p) => (p ? { ...p, is_blocked: blocked, is_following: false } : null));
+    onToast(blocked ? `Blocked @${profile.username}` : `Unblocked @${profile.username}`);
   };
 
   const handleMute = async () => {
     if (!currentUser) return onRequireAuth();
     if (!profile) return;
-    const res = await api.post<{ muted: boolean }>(`/api/users/${profile.id}/mute`);
-    setProfile((p) => (p ? { ...p, is_muted: res.muted } : null));
-    onToast(res.muted ? `Muted @${profile.username}` : `Unmuted @${profile.username}`);
+    const muted = await toggleMuteUser(currentUser.id, profile.id, profile.username);
+    setProfile((p) => (p ? { ...p, is_muted: muted } : null));
+    onToast(muted ? `Muted @${profile.username}` : `Unmuted @${profile.username}`);
   };
 
   const handleReport = async () => {
     if (!currentUser) return onRequireAuth();
     if (!profile) return;
-    await api.post('/api/reports', {
-      target_type: 'user',
-      target_id: profile.id,
+    await submitModerationReport({
+      reporterId: currentUser.id,
+      targetType: 'user',
+      targetId: profile.id,
       reason: 'Profile safety report',
     });
     onToast('Account report submitted');
@@ -228,7 +259,7 @@ export function ProfileView({
                 <button
                   type="button"
                   onClick={openEditModal}
-                  className="px-4 py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-sm font-bold text-[#181424] dark:text-white inline-flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-sm font-bold text-[#181424] dark:text-white inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Pencil className="w-4 h-4" /> Edit Profile
                 </button>
@@ -237,7 +268,7 @@ export function ProfileView({
                   <button
                     type="button"
                     onClick={handleFollow}
-                    className={`px-5 py-2 rounded-2xl text-sm font-bold transition-colors ${
+                    className={`px-5 py-2 rounded-2xl text-sm font-bold transition-colors whitespace-nowrap ${
                       profile.is_following
                         ? 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#181424] dark:text-white'
                         : profile.is_requested
@@ -249,7 +280,16 @@ export function ProfileView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => (currentUser ? onOpenChatWithUser(profile.id) : onRequireAuth())}
+                    onClick={() =>
+                      currentUser
+                        ? onOpenChatWithUser({
+                            id: profile.id,
+                            username: profile.username,
+                            display_name: profile.display_name,
+                            avatar_url: profile.avatar_url,
+                          })
+                        : onRequireAuth()
+                    }
                     title="Message"
                     className="w-10 h-10 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] flex items-center justify-center text-[#181424] dark:text-white"
                   >
@@ -313,7 +353,7 @@ export function ProfileView({
             <h1 className="font-display font-bold text-2xl text-[#181424] dark:text-white">
               {profile.display_name}
             </h1>
-            <VerificationBadges badges={profile.badges} size="md" />
+            <VerificationBadges badge={profile.active_badge} size="md" />
             {profile.is_private && (
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#655E7A]">
                 <Lock className="w-3.5 h-3.5" /> Private
@@ -365,6 +405,53 @@ export function ProfileView({
               <span className="text-[#655E7A] dark:text-[#9F97B8]">Likes Received</span>
             </span>
           </div>
+
+          {/* Single Active Verification Mark Picker (own profile) */}
+          {isMe && currentUser && currentUser.earned_badges.length > 0 && (
+            <div className="mt-5 p-4 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#181424] dark:text-white flex items-center gap-1.5">
+                  <Award className="w-4 h-4 text-[#7C5CFF]" />
+                  Active Verification Mark (1 displayed at a time)
+                </span>
+                <span className="text-[11px] text-[#655E7A] dark:text-[#9F97B8]">
+                  {currentUser.earned_badges.length} earned
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {currentUser.earned_badges.map((b) => {
+                  const active = currentUser.active_badge === b;
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => handleSelectActiveBadge(b)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-white dark:bg-[#181526] border-[#7C5CFF] text-[#181424] dark:text-white shadow-sm'
+                          : 'bg-white/60 dark:bg-[#181526]/60 border-transparent text-[#655E7A] dark:text-[#9F97B8] hover:border-[#ECE8F6]'
+                      }`}
+                    >
+                      <VerificationBadges badge={b} size="xs" />
+                      <span>{BADGE_META[b].shortLabel}</span>
+                      {active && <Check className="w-3.5 h-3.5 text-[#7C5CFF]" />}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => handleSelectActiveBadge('none')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap ${
+                    currentUser.active_badge === 'none'
+                      ? 'bg-white dark:bg-[#181526] border-[#7C5CFF] text-[#181424] dark:text-white'
+                      : 'bg-white/60 dark:bg-[#181526]/60 border-transparent text-[#655E7A]'
+                  }`}
+                >
+                  Hide Mark
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Profile Tabs */}
@@ -394,26 +481,6 @@ export function ProfileView({
           <p className="text-sm text-[#655E7A] dark:text-[#9F97B8] mt-1">
             Follow @{profile.username} and wait for approval to view their posts and media.
           </p>
-        </div>
-      ) : tab === 'replies' ? (
-        <div className="space-y-3">
-          {replies.length === 0 ? (
-            <div className="p-8 text-center rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-sm text-[#655E7A]">
-              No replies yet.
-            </div>
-          ) : (
-            replies.map((r) => (
-              <div
-                key={r.id}
-                className="p-4 rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640]"
-              >
-                <p className="text-xs text-[#655E7A] dark:text-[#9F97B8]">
-                  Replying to @{r.post_author_username}: “{r.post_text.slice(0, 80)}”
-                </p>
-                <p className="text-sm font-medium mt-1.5">{r.text}</p>
-              </div>
-            ))
-          )}
         </div>
       ) : posts.length === 0 ? (
         <div className="p-8 text-center rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-sm text-[#655E7A]">
@@ -455,11 +522,11 @@ export function ProfileView({
               <div className="flex flex-col gap-1.5">
                 <label className="cursor-pointer text-xs font-bold text-[#7C5CFF]">
                   Change Profile Photo
-                  <input type="file" accept="image/*" onChange={(e) => handleFileRead(e, setEditAvatar)} className="hidden" />
+                  <input type="file" accept="image/*" onChange={(e) => handleFileRead(e, setEditAvatar, 480)} className="hidden" />
                 </label>
                 <label className="cursor-pointer text-xs font-bold text-[#F43F8E]">
                   Change Banner Image
-                  <input type="file" accept="image/*" onChange={(e) => handleFileRead(e, setEditBanner)} className="hidden" />
+                  <input type="file" accept="image/*" onChange={(e) => handleFileRead(e, setEditBanner, 1080)} className="hidden" />
                 </label>
               </div>
             </div>
@@ -491,6 +558,25 @@ export function ProfileView({
               placeholder="Location"
               className="w-full px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
             />
+            {currentUser && currentUser.earned_badges.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#655E7A] dark:text-[#9F97B8]">
+                  Displayed Verification Mark (Pick 1)
+                </label>
+                <select
+                  value={editActiveBadge}
+                  onChange={(e) => setEditActiveBadge(e.target.value as ActiveBadge)}
+                  className="w-full px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
+                >
+                  {currentUser.earned_badges.map((b) => (
+                    <option key={b} value={b}>
+                      {BADGE_META[b].label}
+                    </option>
+                  ))}
+                  <option value="none">No mark displayed</option>
+                </select>
+              </div>
+            )}
             <label className="flex items-center justify-between p-3 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] text-sm font-semibold">
               <span>Private Account (Approve followers)</span>
               <input

@@ -11,63 +11,11 @@ import {
   BookOpen,
   ArrowUpRight,
 } from 'lucide-react';
-import { api, formatCompactNumber, formatTimeAgo } from '../lib/api.ts';
+import { formatCompactNumber, formatTimeAgo } from '../lib/api.ts';
+import { applyForMonetization, fetchCreatorDashboard } from '../lib/firebaseService.ts';
 import type { AuthUser } from '../types.ts';
 
-interface CreatorDashboardData {
-  summary: {
-    status: 'not_eligible' | 'eligible' | 'pending' | 'monetized' | 'suspended';
-    totalEligibleViews: number;
-    followersCount: number;
-    requiredViews: number;
-    requiredFollowers: number;
-    viewsPerLay: number;
-    grandfathered: boolean;
-    suspendedReason: string;
-    latestApplication: { id: number; status: string; review_note: string; created_at: string } | null;
-  };
-  requirements: {
-    totalUsers: number;
-    viewsPerLay: number;
-    requiredViews: number;
-    requiredFollowers: number;
-    tiers: Array<{ minUsers: number; maxUsers: number; requiredViews: number; requiredFollowers: number }>;
-  };
-  wallet: {
-    available: number;
-    pending: number;
-    lifetime: number;
-    daily: number;
-    weekly: number;
-    monthly: number;
-  };
-  analytics: {
-    viewsDaily: number;
-    viewsWeekly: number;
-    viewsMonthly: number;
-    earningsSeries: Array<{ day: string; lays: number }>;
-    postsPerformance: Array<{
-      id: number;
-      text: string;
-      category: string;
-      views_count: number;
-      eligible_views_count: number;
-      lays_earned: number;
-      likes_count: number;
-      comments_count: number;
-      reposts_count: number;
-      created_at: string;
-    }>;
-  };
-  transactions: Array<{
-    id: number;
-    tx_type: string;
-    amount: number;
-    description: string;
-    status: string;
-    created_at: string;
-  }>;
-}
+type CreatorDashboardData = Awaited<ReturnType<typeof fetchCreatorDashboard>>;
 
 export function CreatorRewardsView({
   currentUser,
@@ -91,8 +39,7 @@ export function CreatorRewardsView({
 
   const loadData = () => {
     setLoading(true);
-    api
-      .get<CreatorDashboardData>('/api/creator/dashboard')
+    fetchCreatorDashboard(currentUser)
       .then(setData)
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -100,12 +47,12 @@ export function CreatorRewardsView({
 
   useEffect(() => {
     loadData();
-  }, [currentUser.id]);
+  }, [currentUser.id, currentUser.monetization_status, currentUser.wallet.availableTenths]);
 
-  const applyForMonetization = async () => {
+  const handleApply = async () => {
     setApplying(true);
     try {
-      await api.post('/api/creator/apply');
+      await applyForMonetization(currentUser);
       onToast('Application submitted! Admins will review it shortly.');
       loadData();
       onUserRefresh();
@@ -197,8 +144,8 @@ export function CreatorRewardsView({
           <button
             type="button"
             disabled={applying}
-            onClick={applyForMonetization}
-            className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white text-sm font-bold shadow-md hover:opacity-95 inline-flex items-center gap-1.5"
+            onClick={handleApply}
+            className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white text-sm font-bold shadow-md hover:opacity-95 inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <Sparkles className="w-4 h-4" />
             {applying ? 'Submitting...' : 'Apply for Monetization'}
@@ -208,7 +155,7 @@ export function CreatorRewardsView({
           <button
             type="button"
             onClick={() => setTab('eligibility')}
-            className="px-4 py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold text-[#7C5CFF]"
+            className="px-4 py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold text-[#7C5CFF] whitespace-nowrap"
           >
             View Eligibility Progress
           </button>
@@ -332,7 +279,7 @@ export function CreatorRewardsView({
               <p className="font-mono font-bold text-3xl tabular-nums text-[#F43F8E] mt-1">
                 {wallet.pending.toFixed(1)}
               </p>
-              <span className="text-xs text-[#655E7A] mt-1 block">Settles automatically every 1.0 LAY</span>
+              <span className="text-xs text-[#655E7A] mt-1 block">Settled atomically per unique view</span>
             </div>
             <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-5">
               <span className="text-xs text-[#655E7A] dark:text-[#9F97B8]">Lifetime Earnings</span>
@@ -347,7 +294,7 @@ export function CreatorRewardsView({
             <Coins className="w-5 h-5 text-[#7C5CFF] shrink-0 mt-0.5" />
             <div className="text-xs text-[#655E7A] dark:text-[#9F97B8] leading-relaxed">
               <strong className="text-[#181424] dark:text-white block">About LAYS Digital Currency</strong>
-              LAYS is L✦YA’s official in-app digital creator reward currency, computed exclusively on the server using exact integer ledger accounting. Future official reward redemptions and payout options will unlock once configured by platform administration.
+              LAYS is L✦YA’s official in-app digital creator reward currency, computed using atomic Firestore transactions and exact integer-tenths ledger accounting. Future reward redemptions and payout options will unlock once configured by platform administration.
             </div>
           </div>
 
@@ -434,7 +381,7 @@ export function CreatorRewardsView({
               <button
                 type="button"
                 disabled={applying}
-                onClick={applyForMonetization}
+                onClick={handleApply}
                 className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white font-bold text-sm"
               >
                 {applying ? 'Submitting Application...' : 'Apply for LXYA Creator Rewards Now'}
@@ -447,7 +394,7 @@ export function CreatorRewardsView({
             )}
             {summary.status === 'monetized' && (
               <div className="p-3.5 rounded-2xl bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 text-xs font-semibold flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" /> Approved & grandfathered! Your Blue Check is active and eligible views earn LAYS.
+                <CheckCircle2 className="w-4 h-4 shrink-0" /> Approved & grandfathered! Your Blue Check is unlocked and eligible views earn LAYS.
               </div>
             )}
           </div>
@@ -458,7 +405,7 @@ export function CreatorRewardsView({
             </h3>
             <ul className="space-y-2 text-xs text-[#655E7A] dark:text-[#9F97B8] list-disc list-inside leading-relaxed">
               <li>Base earning rate: {requirements.viewsPerLay} legitimate views = 1 LAY (tracked in exact integer tenths).</li>
-              <li>Anti-fraud policy: Bot traffic, repeated self-refreshes, and rapid bursts are excluded automatically.</li>
+              <li>Anti-fraud policy: Duplicate views from the same viewer and self-views are blocked in security rules.</li>
               <li>Grandfathering: Existing monetized creators keep their status even when platform requirements increase.</li>
               <li>Blue Check verification is automatically awarded upon Creator Rewards approval.</li>
             </ul>

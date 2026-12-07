@@ -1,51 +1,57 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, CheckCheck, UserPlus, Sparkles, Heart, MessageCircle, Coins } from 'lucide-react';
-import type { NotificationItem } from '../types.ts';
-import { api, formatTimeAgo } from '../lib/api.ts';
+import type { AuthUser, NotificationItem } from '../types.ts';
+import { formatTimeAgo } from '../lib/api.ts';
+import {
+  fetchFollowRequests,
+  markNotificationsRead,
+  respondFollowRequest,
+  subscribeNotifications,
+} from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 
 export function NotificationsView({
+  currentUser,
   onOpenProfile,
   onMarkReadSync,
   onToast,
 }: {
+  currentUser: AuthUser;
   onOpenProfile: (username: string) => void;
   onMarkReadSync: () => void;
   onToast: (msg: string) => void;
 }) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [followRequests, setFollowRequests] = useState<
-    Array<{ id: number; requester_id: number; username: string; display_name: string; avatar_url: string; created_at: string }>
+    Array<{ id: string; requester_id: string; username: string; display_name: string; avatar_url: string; created_at: string }>
   >([]);
   const [loading, setLoading] = useState(true);
 
-  const loadAll = () => {
-    setLoading(true);
-    Promise.all([
-      api.get<{ notifications: NotificationItem[] }>('/api/notifications'),
-      api.get<{ requests: typeof followRequests }>('/api/follow-requests'),
-    ])
-      .then(([nRes, rRes]) => {
-        setNotifications(nRes.notifications);
-        setFollowRequests(rRes.requests);
-      })
-      .finally(() => setLoading(false));
-  };
-
   useEffect(() => {
-    loadAll();
-  }, []);
+    setLoading(true);
+    const unsub = subscribeNotifications(currentUser.id, (items) => {
+      setNotifications(items);
+      setLoading(false);
+    });
+    fetchFollowRequests(currentUser.id)
+      .then(setFollowRequests)
+      .catch(() => {});
+    return () => unsub();
+  }, [currentUser.id]);
 
   const markAllRead = async () => {
-    await api.post('/api/notifications/read', {});
-    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })));
+    await markNotificationsRead(currentUser.id);
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
     onMarkReadSync();
     onToast('All notifications marked as read');
   };
 
-  const respondFollowRequest = async (id: number, action: 'approve' | 'reject') => {
-    await api.post(`/api/follow-requests/${id}/respond`, { action });
-    setFollowRequests((prev) => prev.filter((r) => r.id !== id));
+  const handleRespondFollowRequest = async (
+    req: typeof followRequests[number],
+    action: 'approve' | 'reject'
+  ) => {
+    await respondFollowRequest(currentUser, req, action);
+    setFollowRequests((prev) => prev.filter((r) => r.id !== req.id));
     onToast(action === 'approve' ? 'Follow request approved' : 'Follow request declined');
   };
 
@@ -70,7 +76,7 @@ export function NotificationsView({
         <button
           type="button"
           onClick={markAllRead}
-          className="px-4 py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold text-[#7C5CFF] inline-flex items-center gap-1.5"
+          className="px-4 py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold text-[#7C5CFF] inline-flex items-center gap-1.5 whitespace-nowrap"
         >
           <CheckCheck className="w-4 h-4" /> Mark all read
         </button>
@@ -98,14 +104,14 @@ export function NotificationsView({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => respondFollowRequest(req.id, 'approve')}
+                  onClick={() => handleRespondFollowRequest(req, 'approve')}
                   className="px-3.5 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-bold"
                 >
                   Approve
                 </button>
                 <button
                   type="button"
-                  onClick={() => respondFollowRequest(req.id, 'reject')}
+                  onClick={() => handleRespondFollowRequest(req, 'reject')}
                   className="px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#181526] text-xs font-bold text-[#655E7A]"
                 >
                   Decline
@@ -127,8 +133,8 @@ export function NotificationsView({
               key={n.id}
               onClick={async () => {
                 if (!n.is_read) {
-                  await api.post('/api/notifications/read', { id: n.id });
-                  setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: 1 } : x)));
+                  await markNotificationsRead(currentUser.id, n.id);
+                  setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
                   onMarkReadSync();
                 }
                 if (n.actor_username) onOpenProfile(n.actor_username);

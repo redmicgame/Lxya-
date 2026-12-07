@@ -1,104 +1,51 @@
 import React, { useEffect, useState } from 'react';
-import { Shield, Users, Coins, Flag, Megaphone, KeyRound, Check, X } from 'lucide-react';
-import type { AuthUser, BadgeType } from '../types.ts';
-import { api, formatCompactNumber, formatTimeAgo } from '../lib/api.ts';
+import { Shield, Users, Coins, Flag, Megaphone, Check, X, Lock } from 'lucide-react';
+import type { AuthUser } from '../types.ts';
+import { formatCompactNumber, formatTimeAgo } from '../lib/api.ts';
+import {
+  ADMIN_BOOTSTRAP_EMAIL,
+  adminPinTrending,
+  adminPublishAnnouncement,
+  adminResolveAppeal,
+  adminResolveReport,
+  adminReviewMonetizationApp,
+  adminSaveMonetizationSettings,
+  adminSetCreatorMonetization,
+  adminSetUserStatus,
+  adminToggleUserBadge,
+  checkIsAdmin,
+  fetchAdminOverview,
+  type MonetizationTier,
+} from '../lib/firebaseService.ts';
 import { VerificationBadges } from './LxyaBrand.tsx';
 
-interface AdminOverviewData {
-  metrics: {
-    totalUsers: number;
-    dau: number;
-    mau: number;
-    totalPosts: number;
-    totalViews: number;
-    monetizedCreatorsCount: number;
-    totalLaysIssued: number;
-    openReports: number;
-  };
-  users: Array<{
-    id: number;
-    email: string;
-    username: string;
-    display_name: string;
-    status: string;
-    role: string;
-    registration_number: number;
-    followers_count: number;
-    available_lays: number;
-    monetization_status: string | null;
-    badges: BadgeType[];
-  }>;
-  applications: Array<{
-    id: number;
-    user_id: number;
-    username: string;
-    display_name: string;
-    status: string;
-    views_at_apply: number;
-    followers_at_apply: number;
-    created_at: string;
-  }>;
-  reports: Array<{
-    id: number;
-    reporter_username: string;
-    target_type: string;
-    target_id: number;
-    reason: string;
-    status: string;
-    created_at: string;
-  }>;
-  appeals: Array<{
-    id: number;
-    username: string;
-    display_name: string;
-    reason: string;
-    status: string;
-    created_at: string;
-  }>;
-  auditLogs: Array<{
-    id: number;
-    admin_username: string | null;
-    action: string;
-    target_username: string | null;
-    details_json: string;
-    created_at: string;
-  }>;
-  requirements: {
-    viewsPerLay: number;
-    tiers: Array<{ minUsers: number; maxUsers: number; requiredViews: number; requiredFollowers: number }>;
-  };
-}
+type AdminOverviewData = Awaited<ReturnType<typeof fetchAdminOverview>>;
 
 export function AdminDashboardView({
   currentUser,
-  onUserUpdated,
   onToast,
 }: {
   currentUser: AuthUser;
-  onUserUpdated: (user: AuthUser) => void;
+  onUserUpdated?: (user: AuthUser) => void;
   onToast: (msg: string) => void;
 }) {
-  const [status, setStatus] = useState<{
-    hasAdminRole: boolean;
-    needsFirstRunSetup: boolean;
-  } | null>(null);
-  const [passcode, setPasscode] = useState('');
+  const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [tab, setTab] = useState<'applications' | 'users' | 'monetization' | 'moderation' | 'audit'>('applications');
   const [userSearch, setUserSearch] = useState('');
 
   // Monetization config form
   const [viewsPerLay, setViewsPerLay] = useState(10);
-  const [tiers, setTiers] = useState<AdminOverviewData['requirements']['tiers']>([]);
+  const [tiers, setTiers] = useState<MonetizationTier[]>([]);
   const [announceTitle, setAnnounceTitle] = useState('');
   const [announceBody, setAnnounceBody] = useState('');
   const [trendTag, setTrendTag] = useState('');
 
   const loadAdmin = async () => {
-    const st = await api.get<{ hasAdminRole: boolean; needsFirstRunSetup: boolean }>('/api/admin/status');
-    setStatus(st);
-    if (st.hasAdminRole) {
-      const ov = await api.get<AdminOverviewData>('/api/admin/overview');
+    const isAdmin = await checkIsAdmin(currentUser);
+    setAuthorized(isAdmin);
+    if (isAdmin) {
+      const ov = await fetchAdminOverview();
       setOverview(ov);
       setViewsPerLay(ov.requirements.viewsPerLay);
       setTiers(ov.requirements.tiers);
@@ -106,61 +53,27 @@ export function AdminDashboardView({
   };
 
   useEffect(() => {
-    loadAdmin().catch(() => {});
+    loadAdmin().catch(() => setAuthorized(false));
   }, [currentUser.id]);
 
-  const claimAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await api.post<{ user: AuthUser }>('/api/admin/claim', { passcode });
-      onUserUpdated(res.user);
-      setPasscode('');
-      onToast('Administrator access verified!');
-      loadAdmin();
-    } catch (err) {
-      onToast((err as Error).message);
-    }
-  };
-
-  if (!status) {
+  if (authorized === null) {
     return (
       <div className="p-8 text-center rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-sm">
-        Checking administrator permissions...
+        Verifying administrator permissions...
       </div>
     );
   }
 
-  if (!status.hasAdminRole) {
+  if (!authorized) {
     return (
-      <div className="max-w-md mx-auto bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-6 space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-amber-400/20 text-amber-500 flex items-center justify-center">
-          <KeyRound className="w-6 h-6" />
+      <div className="max-w-md mx-auto bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-6 space-y-3 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-amber-400/20 text-amber-500 flex items-center justify-center mx-auto">
+          <Lock className="w-6 h-6" />
         </div>
-        <h2 className="font-display font-bold text-xl">
-          {status.needsFirstRunSetup ? 'First-Run CEO & Admin Setup' : 'Administrator Verification'}
-        </h2>
+        <h2 className="font-display font-bold text-xl">Administrator Access Required</h2>
         <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] leading-relaxed">
-          {status.needsFirstRunSetup
-            ? 'No administrator passcode has been claimed yet. Choose a secure admin passcode (6+ chars) to claim the protected CEO Administration role and Golden Check.'
-            : 'Enter the platform administrator passcode to unlock LXYA Admin controls.'}
+          The L✦YA Administration Console is protected by Firestore Security Rules and reserved for the verified executive account ({ADMIN_BOOTSTRAP_EMAIL}) or administrators granted the Golden Check.
         </p>
-        <form onSubmit={claimAdmin} className="space-y-3">
-          <input
-            type="password"
-            required
-            minLength={6}
-            value={passcode}
-            onChange={(e) => setPasscode(e.target.value)}
-            placeholder={status.needsFirstRunSetup ? 'Create admin passcode (6+ chars)' : 'Enter admin passcode'}
-            className="w-full px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
-          />
-          <button
-            type="submit"
-            className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white font-bold text-sm"
-          >
-            {status.needsFirstRunSetup ? 'Claim Admin & Unlock Golden Check' : 'Unlock Admin Dashboard'}
-          </button>
-        </form>
       </div>
     );
   }
@@ -195,9 +108,7 @@ export function AdminDashboardView({
         <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-4">
           <p className="text-xs text-[#655E7A]">Registered Users</p>
           <p className="font-mono font-bold text-2xl tabular-nums mt-1">{overview.metrics.totalUsers}</p>
-          <p className="text-[11px] text-[#655E7A] mt-0.5">
-            DAU {overview.metrics.dau} · MAU {overview.metrics.mau}
-          </p>
+          <p className="text-[11px] text-[#655E7A] mt-0.5">Live Firebase Auth users</p>
         </div>
         <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-4">
           <p className="text-xs text-[#655E7A]">Total Posts & Views</p>
@@ -273,8 +184,8 @@ export function AdminDashboardView({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.post(`/api/admin/monetization/applications/${app.id}`, { decision: 'approved' });
-                        onToast(`Approved @${app.username} & assigned Blue Check!`);
+                        await adminReviewMonetizationApp(currentUser, app.id, app.user_id, 'approved');
+                        onToast(`Approved @${app.username} & unlocked Blue Check!`);
                         loadAdmin();
                       }}
                       className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1"
@@ -284,7 +195,7 @@ export function AdminDashboardView({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.post(`/api/admin/monetization/applications/${app.id}`, { decision: 'rejected' });
+                        await adminReviewMonetizationApp(currentUser, app.id, app.user_id, 'rejected');
                         onToast('Application rejected');
                         loadAdmin();
                       }}
@@ -325,7 +236,7 @@ export function AdminDashboardView({
                 <div>
                   <div className="flex items-center gap-1.5">
                     <span className="font-bold text-sm">{u.display_name}</span>
-                    <VerificationBadges badges={u.badges} size="xs" />
+                    <VerificationBadges badge={u.active_badge} size="xs" />
                   </div>
                   <p className="text-xs text-[#655E7A] font-mono tabular-nums">
                     @{u.username} · #{u.registration_number} · {u.status} · {u.available_lays.toFixed(1)} LAYS
@@ -334,15 +245,15 @@ export function AdminDashboardView({
 
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {(['blue', 'golden', 'pink', 'grey'] as const).map((b) => {
-                    const has = u.badges.includes(b);
+                    const has = u.earned_badges.includes(b);
                     return (
                       <button
                         key={b}
                         type="button"
                         onClick={async () => {
                           try {
-                            await api.post(`/api/admin/users/${u.id}/badges`, { badge_type: b, grant: !has });
-                            onToast(`${has ? 'Removed' : 'Granted'} ${b} badge`);
+                            await adminToggleUserBadge(currentUser, u.id, b, !has);
+                            onToast(`${has ? 'Revoked' : 'Granted'} ${b} badge eligibility`);
                             loadAdmin();
                           } catch (err) {
                             onToast((err as Error).message);
@@ -362,7 +273,7 @@ export function AdminDashboardView({
                   <select
                     value={u.status}
                     onChange={async (e) => {
-                      await api.post(`/api/admin/users/${u.id}/status`, { status: e.target.value });
+                      await adminSetUserStatus(currentUser, u.id, e.target.value as 'active' | 'suspended' | 'banned');
                       onToast(`Account status set to ${e.target.value}`);
                       loadAdmin();
                     }}
@@ -373,12 +284,12 @@ export function AdminDashboardView({
                     <option value="banned">Ban</option>
                   </select>
 
-                  {u.monetization_status && (
+                  {u.monetization_status !== 'none' && (
                     <button
                       type="button"
                       onClick={async () => {
                         const next = u.monetization_status === 'active' ? 'suspended' : 'active';
-                        await api.post(`/api/admin/monetization/creators/${u.id}`, { status: next });
+                        await adminSetCreatorMonetization(currentUser, u.id, next);
                         onToast(`Creator monetization ${next}`);
                         loadAdmin();
                       }}
@@ -465,13 +376,18 @@ export function AdminDashboardView({
           <button
             type="button"
             onClick={async () => {
-              await api.put('/api/admin/monetization/settings', { viewsPerLay, tiers, announceChange: true });
-              onToast('Monetization settings saved & announced');
+              await adminSaveMonetizationSettings(currentUser, {
+                viewsPerLay,
+                minFollowers: tiers[0]?.requiredFollowers ?? 10,
+                minEligibleViews: tiers[0]?.requiredViews ?? 1000,
+                tiers,
+              });
+              onToast('Monetization settings saved');
               loadAdmin();
             }}
             className="px-5 py-2.5 rounded-2xl bg-[#7C5CFF] text-white text-sm font-bold"
           >
-            Save & Announce Changes
+            Save Monetization Settings
           </button>
         </div>
       )}
@@ -493,7 +409,7 @@ export function AdminDashboardView({
                       {r.target_type} #{r.target_id} — {r.reason}
                     </p>
                     <p className="text-xs text-[#655E7A]">
-                      Reported by @{r.reporter_username} · Status: {r.status}
+                      Reporter ID: {r.reporter_id.slice(0, 8)}… · Status: {r.status}
                     </p>
                   </div>
                   {r.status === 'open' && (
@@ -501,7 +417,7 @@ export function AdminDashboardView({
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.post(`/api/admin/reports/${r.id}`, { status: 'resolved' });
+                          await adminResolveReport(currentUser, r.id, 'resolved');
                           loadAdmin();
                         }}
                         className="px-3 py-1 rounded-xl bg-[#7C5CFF] text-white text-xs font-bold"
@@ -511,7 +427,7 @@ export function AdminDashboardView({
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.post(`/api/admin/reports/${r.id}`, { status: 'dismissed' });
+                          await adminResolveReport(currentUser, r.id, 'dismissed');
                           loadAdmin();
                         }}
                         className="px-3 py-1 rounded-xl bg-white dark:bg-[#181526] text-xs font-bold"
@@ -541,7 +457,7 @@ export function AdminDashboardView({
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.post(`/api/admin/appeals/${a.id}`, { status: 'approved' });
+                          await adminResolveAppeal(currentUser, a.id, 'approved');
                           loadAdmin();
                         }}
                         className="px-3 py-1 rounded-xl bg-emerald-600 text-white text-xs font-bold"
@@ -551,7 +467,7 @@ export function AdminDashboardView({
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.post(`/api/admin/appeals/${a.id}`, { status: 'rejected' });
+                          await adminResolveAppeal(currentUser, a.id, 'rejected');
                           loadAdmin();
                         }}
                         className="px-3 py-1 rounded-xl bg-rose-600 text-white text-xs font-bold"
@@ -593,10 +509,11 @@ export function AdminDashboardView({
                 <button
                   type="button"
                   onClick={async () => {
-                    await api.post('/api/admin/announcements', { title: announceTitle, body: announceBody });
+                    await adminPublishAnnouncement(currentUser, announceTitle, announceBody);
                     setAnnounceTitle('');
                     setAnnounceBody('');
                     onToast('Announcement published');
+                    loadAdmin();
                   }}
                   className="px-4 py-2 rounded-xl bg-[#7C5CFF] text-white text-xs font-bold"
                 >
@@ -614,14 +531,10 @@ export function AdminDashboardView({
                 <button
                   type="button"
                   onClick={async () => {
-                    await api.post('/api/admin/trending', {
-                      hashtag: trendTag,
-                      category: 'Technology',
-                      custom_boost: 80,
-                      is_pinned: true,
-                    });
+                    await adminPinTrending(currentUser, trendTag, 'Trending');
                     setTrendTag('');
                     onToast('Trending hashtag pinned');
+                    loadAdmin();
                   }}
                   className="px-4 py-2 rounded-xl bg-[#F43F8E] text-white text-xs font-bold"
                 >
@@ -638,8 +551,8 @@ export function AdminDashboardView({
                 <div key={log.id} className="py-2.5 flex items-center justify-between gap-3">
                   <div>
                     <span className="font-bold text-[#7C5CFF]">{log.action}</span>
-                    {log.admin_username && <span> by @{log.admin_username}</span>}
-                    {log.target_username && <span> → @{log.target_username}</span>}
+                    {log.actor_email && <span> by {log.actor_email}</span>}
+                    {log.target_id && <span> → {log.target_type}:{log.target_id.slice(0, 10)}</span>}
                   </div>
                   <span className="text-[#655E7A] font-mono">{formatTimeAgo(log.created_at)}</span>
                 </div>

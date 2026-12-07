@@ -1,9 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { Users, Lock, Plus, Megaphone, Send, Shield, ArrowLeft, X } from 'lucide-react';
-import type { AuthUser, CommunityItem, PostItem } from '../types.ts';
-import { api, formatTimeAgo } from '../lib/api.ts';
+import type { AuthUser, CommunityItem } from '../types.ts';
+import { formatTimeAgo } from '../lib/api.ts';
+import {
+  createCommunity,
+  fetchCommunities,
+  fetchCommunityDetail,
+  respondCommunityMember,
+  sendCommunityChatMessage,
+  toggleJoinCommunity,
+} from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 import { PostCard } from './PostCard.tsx';
+
+type CommunityDetailData = NonNullable<Awaited<ReturnType<typeof fetchCommunityDetail>>>;
 
 export function CommunitiesView({
   currentUser,
@@ -20,12 +30,7 @@ export function CommunitiesView({
 }) {
   const [communities, setCommunities] = useState<CommunityItem[]>([]);
   const [activeSlug, setActiveSlug] = useState<string | null>(initialSlug ?? null);
-  const [detail, setDetail] = useState<{
-    community: CommunityItem;
-    members: Array<{ user_id: number; role: string; status: string; username: string; display_name: string; avatar_url: string }>;
-    posts: PostItem[];
-    chat: Array<{ id: number; user_id: number; username: string; display_name: string; avatar_url: string; text: string; created_at: string }>;
-  } | null>(null);
+  const [detail, setDetail] = useState<CommunityDetailData | null>(null);
   const [subTab, setSubTab] = useState<'posts' | 'chat' | 'members' | 'rules'>('posts');
   const [chatText, setChatText] = useState('');
 
@@ -38,58 +43,56 @@ export function CommunitiesView({
   const [rulesText, setRulesText] = useState('Be respectful\nStay on topic');
 
   const loadList = () => {
-    api
-      .get<{ communities: CommunityItem[] }>('/api/communities')
-      .then((res) => setCommunities(res.communities))
+    fetchCommunities(currentUser?.id ?? null)
+      .then(setCommunities)
       .catch(() => {});
   };
 
   useEffect(() => {
     loadList();
-  }, []);
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (initialSlug) setActiveSlug(initialSlug);
   }, [initialSlug]);
 
   const loadDetail = (slug: string) => {
-    api
-      .get<NonNullable<typeof detail>>(`/api/communities/${encodeURIComponent(slug)}`)
-      .then(setDetail)
+    fetchCommunityDetail(slug, currentUser?.id ?? null)
+      .then((res) => setDetail(res))
       .catch(() => {});
   };
 
   useEffect(() => {
     if (activeSlug) loadDetail(activeSlug);
     else setDetail(null);
-  }, [activeSlug]);
+  }, [activeSlug, currentUser?.id]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return onRequireAuth();
     try {
-      const res = await api.post<{ slug: string }>('/api/communities', {
+      const slug = await createCommunity(currentUser, {
         name,
         description,
         category,
-        is_private: isPrivate,
+        isPrivate,
         rules: rulesText.split('\n').map((s) => s.trim()).filter(Boolean),
       });
       setCreateOpen(false);
       setName('');
       setDescription('');
       loadList();
-      setActiveSlug(res.slug);
+      setActiveSlug(slug);
       onToast('Community created!');
     } catch (err) {
       onToast((err as Error).message);
     }
   };
 
-  const handleJoin = async (cid: number) => {
+  const handleJoin = async (comm: CommunityItem) => {
     if (!currentUser) return onRequireAuth();
     try {
-      await api.post(`/api/communities/${cid}/join`);
+      await toggleJoinCommunity(comm, currentUser);
       loadList();
       if (activeSlug) loadDetail(activeSlug);
     } catch (err) {
@@ -102,11 +105,8 @@ export function CommunitiesView({
     if (!currentUser) return onRequireAuth();
     if (!detail || !chatText.trim()) return;
     try {
-      const res = await api.post<{ message: NonNullable<typeof detail>['chat'][number] }>(
-        `/api/communities/${detail.community.id}/chat`,
-        { text: chatText.trim() }
-      );
-      setDetail((prev) => (prev ? { ...prev, chat: [...prev.chat, res.message] } : prev));
+      const msg = await sendCommunityChatMessage(detail.community.id, currentUser, chatText.trim());
+      setDetail((prev) => (prev ? { ...prev, chat: [...prev.chat, msg] } : prev));
       setChatText('');
     } catch (err) {
       onToast((err as Error).message);
@@ -115,7 +115,7 @@ export function CommunitiesView({
 
   if (activeSlug && detail) {
     const comm = detail.community;
-    const isMod = comm.membership && ['owner', 'moderator'].includes(comm.membership.role);
+    const isMod = Boolean(comm.membership && ['owner', 'moderator'].includes(comm.membership.role));
     return (
       <div className="space-y-5">
         <button
@@ -128,9 +128,7 @@ export function CommunitiesView({
 
         <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl overflow-hidden">
           <div className="h-40 bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E]">
-            {comm.banner_url && (
-              <img src={comm.banner_url} alt="" className="w-full h-full object-cover" />
-            )}
+            {comm.banner_url && <img src={comm.banner_url} alt="" className="w-full h-full object-cover" />}
           </div>
           <div className="p-6">
             <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -145,8 +143,8 @@ export function CommunitiesView({
               </div>
               <button
                 type="button"
-                onClick={() => handleJoin(comm.id)}
-                className={`px-5 py-2 rounded-2xl text-sm font-bold ${
+                onClick={() => handleJoin(comm)}
+                className={`px-5 py-2 rounded-2xl text-sm font-bold whitespace-nowrap ${
                   comm.membership?.status === 'active'
                     ? 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#181424] dark:text-white'
                     : comm.membership?.status === 'pending'
@@ -249,47 +247,51 @@ export function CommunitiesView({
 
         {subTab === 'members' && (
           <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-5 space-y-2.5">
-            {detail.members.map((m) => (
-              <div key={m.user_id} className="flex items-center justify-between p-3 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36]">
-                <button
-                  type="button"
-                  onClick={() => onOpenProfile(m.username)}
-                  className="flex items-center gap-2.5 text-left"
-                >
-                  <Avatar src={m.avatar_url} name={m.display_name} size="sm" />
-                  <div>
-                    <p className="text-sm font-bold">{m.display_name}</p>
-                    <p className="text-xs text-[#655E7A]">
-                      @{m.username} · {m.role} {m.status === 'pending' ? '(Pending)' : ''}
-                    </p>
-                  </div>
-                </button>
-                {isMod && m.status === 'pending' && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.post(`/api/communities/${comm.id}/members/${m.user_id}/respond`, { action: 'approve' });
-                        loadDetail(comm.slug);
-                      }}
-                      className="px-3 py-1 rounded-xl bg-[#7C5CFF] text-white text-xs font-bold"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.post(`/api/communities/${comm.id}/members/${m.user_id}/respond`, { action: 'reject' });
-                        loadDetail(comm.slug);
-                      }}
-                      className="px-3 py-1 rounded-xl bg-white dark:bg-[#181526] text-xs font-bold"
-                    >
-                      Decline
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+            {detail.members.length === 0 ? (
+              <p className="text-sm text-[#655E7A]">Sign in to view community members.</p>
+            ) : (
+              detail.members.map((m) => (
+                <div key={m.user_id} className="flex items-center justify-between p-3 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36]">
+                  <button
+                    type="button"
+                    onClick={() => onOpenProfile(m.username)}
+                    className="flex items-center gap-2.5 text-left"
+                  >
+                    <Avatar src="" name={m.display_name} size="sm" />
+                    <div>
+                      <p className="text-sm font-bold">{m.display_name}</p>
+                      <p className="text-xs text-[#655E7A]">
+                        @{m.username} · {m.role} {m.status === 'pending' ? '(Pending)' : ''}
+                      </p>
+                    </div>
+                  </button>
+                  {isMod && m.status === 'pending' && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await respondCommunityMember(comm.id, m.user_id, 'approve');
+                          loadDetail(comm.slug);
+                        }}
+                        className="px-3 py-1 rounded-xl bg-[#7C5CFF] text-white text-xs font-bold"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await respondCommunityMember(comm.id, m.user_id, 'reject');
+                          loadDetail(comm.slug);
+                        }}
+                        className="px-3 py-1 rounded-xl bg-white dark:bg-[#181526] text-xs font-bold"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         )}
 
@@ -321,51 +323,57 @@ export function CommunitiesView({
         <button
           type="button"
           onClick={() => (currentUser ? setCreateOpen(true) : onRequireAuth())}
-          className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+          className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
         >
           <Plus className="w-4 h-4" /> Create Community
         </button>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {communities.map((comm) => (
-          <div
-            key={comm.id}
-            className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl overflow-hidden flex flex-col"
-          >
-            <div className="h-28 bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E]">
-              {comm.banner_url && <img src={comm.banner_url} alt="" className="w-full h-full object-cover" />}
-            </div>
-            <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-              <div>
-                <div className="flex items-center justify-between gap-2">
+      {communities.length === 0 ? (
+        <div className="p-10 text-center rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-sm text-[#655E7A] dark:text-[#9F97B8]">
+          No communities yet. Click Create Community to launch the first space!
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {communities.map((comm) => (
+            <div
+              key={comm.id}
+              className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl overflow-hidden flex flex-col"
+            >
+              <div className="h-28 bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E]">
+                {comm.banner_url && <img src={comm.banner_url} alt="" className="w-full h-full object-cover" />}
+              </div>
+              <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSlug(comm.slug)}
+                      className="font-display font-bold text-base hover:text-[#7C5CFF] text-left"
+                    >
+                      {comm.name}
+                    </button>
+                    {comm.is_private && <Lock className="w-3.5 h-3.5 text-[#655E7A]" />}
+                  </div>
+                  <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] mt-1 line-clamp-2">{comm.description}</p>
+                </div>
+                <div className="flex items-center justify-between pt-2">
+                  <span className="text-xs text-[#655E7A] inline-flex items-center gap-1">
+                    <Users className="w-3.5 h-3.5" /> {comm.members_count}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setActiveSlug(comm.slug)}
-                    className="font-display font-bold text-base hover:text-[#7C5CFF] text-left"
+                    className="px-3.5 py-1.5 rounded-xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold text-[#7C5CFF]"
                   >
-                    {comm.name}
+                    Open
                   </button>
-                  {comm.is_private && <Lock className="w-3.5 h-3.5 text-[#655E7A]" />}
                 </div>
-                <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] mt-1 line-clamp-2">{comm.description}</p>
-              </div>
-              <div className="flex items-center justify-between pt-2">
-                <span className="text-xs text-[#655E7A] inline-flex items-center gap-1">
-                  <Users className="w-3.5 h-3.5" /> {comm.members_count}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setActiveSlug(comm.slug)}
-                  className="px-3.5 py-1.5 rounded-xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold text-[#7C5CFF]"
-                >
-                  Open
-                </button>
               </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
       {createOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">

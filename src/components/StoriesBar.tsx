@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, X, Eye, Send } from 'lucide-react';
 import type { AuthUser, StoryItem } from '../types.ts';
-import { api, formatTimeAgo } from '../lib/api.ts';
+import { compressImageToDataUrl, formatTimeAgo, readSmallMediaAsDataUrl } from '../lib/api.ts';
+import {
+  createOrGetConversation,
+  createStory,
+  fetchStories,
+  sendChatMessage,
+  viewStory,
+} from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 
 export function StoriesBar({
@@ -24,26 +31,22 @@ export function StoriesBar({
   const [replyText, setReplyText] = useState('');
 
   const loadStories = () => {
-    api
-      .get<{ stories: StoryItem[] }>('/api/stories')
-      .then((res) => setStories(res.stories))
+    fetchStories(currentUser?.id ?? null)
+      .then(setStories)
       .catch(() => {});
   };
 
   useEffect(() => {
     loadStories();
-  }, []);
+  }, [currentUser?.id]);
 
   const openStory = async (story: StoryItem) => {
     setActiveStory(story);
     setViewers([]);
     if (currentUser) {
       try {
-        const res = await api.post<{ viewers: Array<{ username: string; display_name: string; reaction: string }> }>(
-          `/api/stories/${story.id}/view`,
-          {}
-        );
-        setViewers(res.viewers || []);
+        const list = await viewStory(story, currentUser);
+        setViewers(list);
       } catch {
         // ignore
       }
@@ -52,7 +55,7 @@ export function StoriesBar({
 
   const reactToStory = async (emoji: string) => {
     if (!activeStory || !currentUser) return onRequireAuth();
-    await api.post(`/api/stories/${activeStory.id}/view`, { reaction: emoji });
+    await viewStory(activeStory, currentUser, emoji);
     onToast(`Reacted ${emoji} to @${activeStory.username}'s story`);
   };
 
@@ -61,10 +64,17 @@ export function StoriesBar({
     if (!activeStory || !currentUser) return onRequireAuth();
     if (!replyText.trim()) return;
     try {
-      const conv = await api.post<{ conversationId: number }>('/api/messages/conversations', {
-        participantIds: [activeStory.user_id],
-      });
-      await api.post(`/api/messages/conversations/${conv.conversationId}/messages`, {
+      const convId = await createOrGetConversation(currentUser, [
+        {
+          id: activeStory.user_id,
+          username: activeStory.username,
+          display_name: activeStory.display_name,
+          avatar_url: activeStory.avatar_url,
+        },
+      ]);
+      await sendChatMessage({
+        convId,
+        sender: currentUser,
         text: `Replied to your story: "${replyText.trim()}"`,
       });
       setReplyText('');
@@ -74,13 +84,14 @@ export function StoriesBar({
     }
   };
 
-  const createStory = async (e: React.FormEvent) => {
+  const handleCreateStory = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currentUser) return onRequireAuth();
     try {
-      await api.post('/api/stories', {
+      await createStory(currentUser, {
         caption,
-        media_url: mediaUrl,
-        media_type: mediaUrl ? mediaType : 'text',
+        mediaUrl,
+        mediaType: mediaUrl ? mediaType : 'text',
       });
       setCaption('');
       setMediaUrl('');
@@ -92,18 +103,19 @@ export function StoriesBar({
     }
   };
 
-  const handleStoryFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleStoryFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const isVid = file.type.startsWith('video/');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setMediaUrl(reader.result);
-        setMediaType(isVid ? 'video' : 'image');
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const dataUrl = isVid
+        ? await readSmallMediaAsDataUrl(file, 240_000)
+        : await compressImageToDataUrl(file, 900, 0.72);
+      setMediaUrl(dataUrl);
+      setMediaType(isVid ? 'video' : 'image');
+    } catch (err) {
+      onToast((err as Error).message);
+    }
   };
 
   return (
@@ -241,7 +253,7 @@ export function StoriesBar({
       {createOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <form
-            onSubmit={createStory}
+            onSubmit={handleCreateStory}
             className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] p-6 space-y-4"
           >
             <div className="flex items-center justify-between">

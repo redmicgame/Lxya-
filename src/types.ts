@@ -1,4 +1,5 @@
 export type BadgeType = 'blue' | 'golden' | 'pink' | 'grey';
+export type ActiveBadge = BadgeType | 'none';
 
 export type NavDestination =
   | 'home'
@@ -26,7 +27,7 @@ export interface NotificationPrefs {
 }
 
 export interface AuthUser {
-  id: number;
+  id: string;
   email: string;
   email_verified: boolean;
   status: 'active' | 'suspended' | 'banned' | 'deactivated';
@@ -42,10 +43,11 @@ export interface AuthUser {
   avatar_url: string;
   banner_url: string;
   is_private: boolean;
-  pinned_post_id: number | null;
+  pinned_post_id: string | null;
   followers_count: number;
   following_count: number;
   total_likes_received: number;
+  total_eligible_views: number;
   message_permission: 'everyone' | 'following' | 'nobody';
   mention_permission: 'everyone' | 'following' | 'nobody';
   tagging_permission: 'everyone' | 'following' | 'nobody';
@@ -53,28 +55,31 @@ export interface AuthUser {
   show_read_receipts: boolean;
   theme_preference: 'light' | 'dark' | 'system';
   notification_prefs: NotificationPrefs;
-  badges: BadgeType[];
+  earned_badges: BadgeType[];
+  active_badge: ActiveBadge;
+  monetization_status: 'none' | 'pending' | 'active' | 'suspended';
   unread_notifications: number;
   unread_messages: number;
   wallet: {
     available: number;
     pending: number;
     lifetime: number;
+    availableTenths: number;
+    pendingTenths: number;
+    lifetimeTenths: number;
   };
 }
 
 export interface PostAuthor {
-  id: number;
+  id: string;
   username: string;
   display_name: string;
   avatar_url: string;
-  badges: BadgeType[];
-  role?: string;
+  active_badge: ActiveBadge;
 }
 
 export interface PostMedia {
-  id: number;
-  post_id: number;
+  id: string;
   media_type: 'image' | 'video' | 'gif';
   url: string;
   alt_text: string;
@@ -88,22 +93,18 @@ export interface PollData {
 }
 
 export interface PostItem {
-  id: number;
-  user_id: number;
-  community_id: number | null;
+  id: string;
+  user_id: string;
+  community_id: string | null;
   community_name: string | null;
   community_slug: string | null;
-  parent_post_id: number | null;
-  quote_post_id: number | null;
+  quote_post_id: string | null;
   quoted_post: {
-    id: number;
-    user_id: number;
+    id: string;
     text: string;
-    created_at: string;
     author: PostAuthor;
-    media: PostMedia[];
   } | null;
-  thread_root_id: number | null;
+  thread_root_id: string | null;
   thread_order: number;
   text: string;
   category: string;
@@ -112,7 +113,7 @@ export interface PostItem {
   content_warning: string;
   is_short_video: boolean;
   poll: PollData | null;
-  status: string;
+  status: 'published' | 'draft' | 'scheduled' | 'deleted';
   scheduled_at: string | null;
   likes_count: number;
   comments_count: number;
@@ -131,10 +132,10 @@ export interface PostItem {
 }
 
 export interface CommentItem {
-  id: number;
-  post_id: number;
-  user_id: number;
-  parent_comment_id: number | null;
+  id: string;
+  post_id: string;
+  user_id: string;
+  parent_comment_id: string | null;
   text: string;
   likes_count: number;
   viewer_liked: boolean;
@@ -143,7 +144,7 @@ export interface CommentItem {
 }
 
 export interface PublicProfile {
-  id: number;
+  id: string;
   username: string;
   display_name: string;
   bio: string;
@@ -152,18 +153,17 @@ export interface PublicProfile {
   avatar_url: string;
   banner_url: string;
   is_private: boolean;
-  pinned_post_id: number | null;
+  pinned_post_id: string | null;
   followers_count: number;
   following_count: number;
   total_likes_received: number;
-  message_permission: string;
-  show_online_status: boolean;
-  last_active_at: string;
+  total_eligible_views: number;
   created_at: string;
   registration_number: number;
   role: string;
   status: string;
-  badges: BadgeType[];
+  earned_badges: BadgeType[];
+  active_badge: ActiveBadge;
   is_following: boolean;
   is_requested: boolean;
   is_blocked: boolean;
@@ -172,13 +172,13 @@ export interface PublicProfile {
 }
 
 export interface StoryItem {
-  id: number;
-  user_id: number;
+  id: string;
+  user_id: string;
   media_url: string;
   media_type: 'image' | 'video' | 'text';
   caption: string;
   bg_gradient: string;
-  expires_at: string;
+  expires_at_ms: number;
   views_count: number;
   created_at: string;
   username: string;
@@ -188,30 +188,29 @@ export interface StoryItem {
 }
 
 export interface CommunityItem {
-  id: number;
+  id: string;
   slug: string;
   name: string;
   description: string;
   category: string;
-  avatar_url: string;
   banner_url: string;
   is_private: boolean;
   rules: string[];
   announcement: string;
-  creator_id: number;
+  creator_id: string;
   members_count: number;
   membership: { role: string; status: string } | null;
 }
 
 export interface NotificationItem {
-  id: number;
-  user_id: number;
-  actor_id: number | null;
+  id: string;
+  user_id: string;
+  actor_id: string;
   type: string;
-  entity_id: number | null;
+  entity_id: string | null;
   title: string;
   body: string;
-  is_read: number;
+  is_read: boolean;
   created_at: string;
   actor_username?: string;
   actor_display_name?: string;
@@ -219,33 +218,27 @@ export interface NotificationItem {
 }
 
 export interface ConversationItem {
-  id: number;
+  id: string;
   is_group: boolean;
   name: string;
   avatar_url: string;
-  is_pinned: boolean;
-  is_archived: boolean;
-  is_muted: boolean;
-  is_request: boolean;
-  my_role: string;
-  unread_count: number;
+  member_ids: string[];
+  admin_ids: string[];
   last_message_at: string;
-  last_message: { text: string; sender_username: string; created_at: string } | null;
+  last_message_text: string;
   members: Array<{
-    user_id: number;
-    role: string;
+    user_id: string;
     username: string;
     display_name: string;
     avatar_url: string;
-    is_online: boolean;
   }>;
 }
 
 export interface ChatMessage {
-  id: number;
-  conversation_id: number;
-  sender_id: number;
-  reply_to_id: number | null;
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  reply_to_id: string | null;
   text: string;
   media_url: string;
   media_type: string;
@@ -255,5 +248,5 @@ export interface ChatMessage {
   sender_username: string;
   sender_display_name: string;
   sender_avatar_url: string;
-  reactions: Array<{ emoji: string; user_id: number }>;
+  reactions: Record<string, string[]>;
 }

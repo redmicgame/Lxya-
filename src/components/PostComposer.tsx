@@ -4,8 +4,6 @@ import {
   Video,
   BarChart3,
   MapPin,
-  Link2,
-  AlertTriangle,
   Plus,
   Trash2,
   Clock,
@@ -14,7 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthUser, CommunityItem, PostItem } from '../types.ts';
-import { api } from '../lib/api.ts';
+import { compressImageToDataUrl, readSmallMediaAsDataUrl } from '../lib/api.ts';
+import { createPost, fetchCommunities, fetchPostsFeed, updatePostContent } from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 import { PostCard } from './PostCard.tsx';
 
@@ -49,9 +48,10 @@ export function PostComposer({
   const [linkUrl, setLinkUrl] = useState('');
   const [contentWarning, setContentWarning] = useState('');
   const [isShortVideo, setIsShortVideo] = useState(false);
-  const [communityId, setCommunityId] = useState<number | null>(null);
+  const [communityId, setCommunityId] = useState<string | null>(null);
 
   const [media, setMedia] = useState<Array<{ media_type: 'image' | 'video' | 'gif'; url: string; alt_text: string }>>([]);
+  const [mediaLinkInput, setMediaLinkInput] = useState('');
   const [showPoll, setShowPoll] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
@@ -68,39 +68,41 @@ export function PostComposer({
   const [queuedPosts, setQueuedPosts] = useState<PostItem[]>([]);
 
   useEffect(() => {
-    api
-      .get<{ communities: CommunityItem[] }>('/api/communities')
-      .then((res) => setCommunities(res.communities))
+    fetchCommunities(currentUser?.id ?? null)
+      .then(setCommunities)
       .catch(() => {});
-  }, []);
+  }, [currentUser?.id]);
 
-  const loadQueue = async (tab: 'drafts' | 'scheduled') => {
+  const loadQueue = async (tab: 'drafts' | 'scheduled' | 'none') => {
+    if (tab === 'none') {
+      setQueueTab('none');
+      return;
+    }
     if (!currentUser) return onRequireAuth();
     setQueueTab(tab);
     try {
-      const res = await api.get<{ posts: PostItem[] }>(`/api/posts?tab=${tab}`);
-      setQueuedPosts(res.posts);
+      const list = await fetchPostsFeed({ tab, viewerUid: currentUser.id, limitCount: 30 });
+      setQueuedPosts(list);
     } catch {
       setQueuedPosts([]);
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, mediaType: 'image' | 'video') => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, mediaType: 'image' | 'video') => {
     const files = Array.from(e.target.files || []).slice(0, 4 - media.length);
     for (const file of files) {
-      if (file.size > 6_000_000) {
-        onToast('Media file must be under 6 MB.');
-        continue;
+      try {
+        const url =
+          mediaType === 'image'
+            ? await compressImageToDataUrl(file, 900, 0.72)
+            : await readSmallMediaAsDataUrl(file, 240_000);
+        setMedia((prev) => [...prev, { media_type: mediaType, url, alt_text: file.name }]);
+        if (mediaType === 'video') setIsShortVideo(true);
+      } catch (err) {
+        onToast((err as Error).message);
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setMedia((prev) => [...prev, { media_type: mediaType, url: reader.result as string, alt_text: file.name }]);
-          if (mediaType === 'video') setIsShortVideo(true);
-        }
-      };
-      reader.readAsDataURL(file);
     }
+    e.target.value = '';
   };
 
   const submitPost = async (status: 'published' | 'draft' | 'scheduled') => {
@@ -111,21 +113,24 @@ export function PostComposer({
     }
     setSubmitting(true);
     try {
-      const res = await api.post<{ post: PostItem }>('/api/posts', {
+      const selectedComm = communities.find((c) => c.id === communityId) || null;
+      const created = await createPost({
+        author: currentUser,
         text,
         category,
         location,
-        link_url: linkUrl,
-        content_warning: contentWarning,
-        community_id: communityId,
-        quote_post_id: quotePost?.id ?? null,
-        is_short_video: isShortVideo,
-        poll_question: showPoll ? pollQuestion : '',
-        poll_options: showPoll ? pollOptions : [],
+        linkUrl,
+        contentWarning,
+        communityId: selectedComm?.id ?? null,
+        communityName: selectedComm?.name ?? null,
+        quotePost: quotePost ?? null,
+        isShortVideo,
+        pollQuestion: showPoll ? pollQuestion : '',
+        pollOptions: showPoll ? pollOptions : [],
         media,
-        thread_items: threadItems,
+        threadItems,
         status,
-        scheduled_at: status === 'scheduled' ? new Date(scheduledAt).toISOString() : null,
+        scheduledAt: status === 'scheduled' ? new Date(scheduledAt).toISOString() : null,
       });
 
       setText('');
@@ -142,7 +147,7 @@ export function PostComposer({
       onClearQuote?.();
 
       if (status === 'published') {
-        onPostCreated(res.post);
+        onPostCreated(created);
         onToast('Published to L✦YA!');
       } else {
         onToast(status === 'draft' ? 'Saved to drafts' : 'Post scheduled!');
@@ -163,8 +168,8 @@ export function PostComposer({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => loadQueue(queueTab === 'drafts' ? 'none' as never : 'drafts')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+              onClick={() => loadQueue(queueTab === 'drafts' ? 'none' : 'drafts')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 queueTab === 'drafts'
                   ? 'bg-[#7C5CFF] text-white'
                   : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#655E7A] dark:text-[#9F97B8]'
@@ -174,8 +179,8 @@ export function PostComposer({
             </button>
             <button
               type="button"
-              onClick={() => loadQueue(queueTab === 'scheduled' ? 'none' as never : 'scheduled')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+              onClick={() => loadQueue(queueTab === 'scheduled' ? 'none' : 'scheduled')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                 queueTab === 'scheduled'
                   ? 'bg-[#7C5CFF] text-white'
                   : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#655E7A] dark:text-[#9F97B8]'
@@ -340,7 +345,7 @@ export function PostComposer({
                 />
                 <select
                   value={communityId ?? ''}
-                  onChange={(e) => setCommunityId(e.target.value ? Number(e.target.value) : null)}
+                  onChange={(e) => setCommunityId(e.target.value || null)}
                   className="px-3 py-2 rounded-xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-xs"
                 >
                   <option value="">Public Timeline</option>
@@ -350,6 +355,32 @@ export function PostComposer({
                     </option>
                   ))}
                 </select>
+                <div className="sm:col-span-2 flex items-center gap-2">
+                  <input
+                    type="url"
+                    value={mediaLinkInput}
+                    onChange={(e) => setMediaLinkInput(e.target.value)}
+                    placeholder="Or paste https:// video/GIF URL..."
+                    className="flex-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = mediaLinkInput.trim();
+                      if (!clean.startsWith('https://')) {
+                        onToast('Enter a valid https:// media URL');
+                        return;
+                      }
+                      const isVid = /\.(mp4|webm|mov)(\?|$)/i.test(clean);
+                      setMedia((prev) => [...prev.slice(0, 3), { media_type: isVid ? 'video' : 'image', url: clean, alt_text: 'Linked media' }]);
+                      if (isVid) setIsShortVideo(true);
+                      setMediaLinkInput('');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    Attach URL
+                  </button>
+                </div>
                 <div className="sm:col-span-2 flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-semibold text-[#655E7A] dark:text-[#9F97B8]">Quick Gallery:</span>
                   {SAMPLE_GIFS.map((g) => (
@@ -379,7 +410,7 @@ export function PostComposer({
                   type="button"
                   onClick={() => submitPost('scheduled')}
                   disabled={submitting}
-                  className="px-4 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-semibold"
+                  className="px-4 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-semibold whitespace-nowrap"
                 >
                   Confirm Schedule
                 </button>
@@ -439,7 +470,7 @@ export function PostComposer({
                 <button
                   type="button"
                   onClick={() => setIsShortVideo((s) => !s)}
-                  className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
                     isShortVideo
                       ? 'bg-[#F43F8E] text-white'
                       : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#655E7A] dark:text-[#9F97B8]'
@@ -466,7 +497,7 @@ export function PostComposer({
                   type="button"
                   onClick={() => submitPost('draft')}
                   disabled={submitting}
-                  className="px-3.5 py-2 rounded-2xl border border-[#ECE8F6] dark:border-[#2B2640] text-xs font-semibold text-[#655E7A] dark:text-[#9F97B8] hover:bg-[#F4F1FC] dark:hover:bg-[#231F36]"
+                  className="px-3.5 py-2 rounded-2xl border border-[#ECE8F6] dark:border-[#2B2640] text-xs font-semibold text-[#655E7A] dark:text-[#9F97B8] hover:bg-[#F4F1FC] dark:hover:bg-[#231F36] whitespace-nowrap"
                 >
                   Save Draft
                 </button>
@@ -482,7 +513,7 @@ export function PostComposer({
                   type="button"
                   disabled={submitting}
                   onClick={() => submitPost('published')}
-                  className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white text-sm font-bold shadow-md shadow-[#7C5CFF]/20 hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-1.5"
+                  className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white text-sm font-bold shadow-md shadow-[#7C5CFF]/20 hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Sparkles className="w-4 h-4" />
                   {submitting ? 'Posting...' : 'Post'}
@@ -521,12 +552,12 @@ export function PostComposer({
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await api.patch<{ post: PostItem }>(`/api/posts/${qp.id}`, { publishNow: true });
+                      await updatePostContent(qp.id, { status: 'published' });
                       setQueuedPosts((prev) => prev.filter((x) => x.id !== qp.id));
-                      onPostCreated(res.post);
+                      onPostCreated({ ...qp, status: 'published' });
                       onToast('Published!');
                     }}
-                    className="px-4 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-semibold"
+                    className="px-4 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-semibold whitespace-nowrap"
                   >
                     Publish Now
                   </button>

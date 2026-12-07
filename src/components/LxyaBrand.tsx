@@ -1,5 +1,5 @@
 import React from 'react';
-import type { BadgeType } from '../types.ts';
+import type { ActiveBadge, BadgeType } from '../types.ts';
 
 export function FourPointStar({ className = 'w-5 h-5' }: { className?: string }) {
   return (
@@ -37,75 +37,75 @@ export function LxyaWordmark({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
   );
 }
 
-const BADGE_META: Record<
+export const BADGE_META: Record<
   BadgeType,
-  { label: string; bg: string; ring: string; title: string }
+  { label: string; shortLabel: string; bg: string; ring: string; title: string }
 > = {
   golden: {
-    label: 'Administration',
+    label: 'Golden Check — Administration',
+    shortLabel: 'Golden (Admin)',
     bg: 'bg-amber-400 text-amber-950',
     ring: 'ring-amber-300/60',
     title: 'Golden Check — LXYA Executive & Administration',
   },
   blue: {
-    label: 'Monetized',
+    label: 'Blue Check — Monetized Creator',
+    shortLabel: 'Blue (Monetized)',
     bg: 'bg-sky-500 text-white',
     ring: 'ring-sky-300/50',
     title: 'Blue Check — Monetized LXYA Creator Rewards Member',
   },
   pink: {
-    label: 'Popular',
+    label: 'Pink Check — Popular Creator',
+    shortLabel: 'Pink (1,000+ Followers)',
     bg: 'bg-pink-500 text-white',
     ring: 'ring-pink-300/50',
     title: 'Pink Check — Popular Creator (1,000+ Followers)',
   },
   grey: {
-    label: 'OG',
+    label: 'Grey Check — OG Member',
+    shortLabel: 'Grey (First 1,000 OG)',
     bg: 'bg-slate-400 text-white dark:bg-slate-500',
     ring: 'ring-slate-300/50',
     title: 'Grey Check — OG Member (First 1,000 Accounts)',
   },
 };
 
-const ORDER: BadgeType[] = ['golden', 'blue', 'pink', 'grey'];
-
+/**
+ * Renders ONLY the single active verification mark chosen by the user.
+ * Users may earn multiple tiers, but only ONE mark can be active/shown at a time.
+ */
 export function VerificationBadges({
-  badges,
+  badge,
   size = 'sm',
 }: {
-  badges: BadgeType[];
+  badge?: ActiveBadge | null;
   size?: 'xs' | 'sm' | 'md';
 }) {
-  if (!badges || badges.length === 0) return null;
-  const sorted = ORDER.filter((b) => badges.includes(b));
+  if (!badge || badge === 'none' || !(badge in BADGE_META)) return null;
+  const meta = BADGE_META[badge];
   const dim = size === 'md' ? 'w-5 h-5' : size === 'xs' ? 'w-3.5 h-3.5' : 'w-4 h-4';
-  const iconDim = size === 'md' ? 'w-3 h-3' : size === 'xs' ? 'w-2.5 h-2.5' : 'w-2.5 h-2.5';
+  const iconDim = size === 'md' ? 'w-3 h-3' : 'w-2.5 h-2.5';
 
   return (
-    <span className="inline-flex items-center gap-1 shrink-0 align-middle">
-      {sorted.map((type) => {
-        const meta = BADGE_META[type];
-        return (
-          <span
-            key={type}
-            title={meta.title}
-            aria-label={meta.title}
-            className={`inline-flex items-center justify-center rounded-full ${dim} ${meta.bg} ${
-              type === 'golden' ? 'ring-2 ' + meta.ring + ' shadow-sm' : ''
-            }`}
-          >
-            <svg viewBox="0 0 16 16" fill="none" className={iconDim} aria-hidden="true">
-              <path
-                d="M3.5 8.5L6.5 11.5L12.5 4.8"
-                stroke="currentColor"
-                strokeWidth="2.3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </span>
-        );
-      })}
+    <span className="inline-flex items-center shrink-0 align-middle">
+      <span
+        title={meta.title}
+        aria-label={meta.title}
+        className={`inline-flex items-center justify-center rounded-full ${dim} ${meta.bg} ${
+          badge === 'golden' ? 'ring-2 ' + meta.ring + ' shadow-sm' : ''
+        }`}
+      >
+        <svg viewBox="0 0 16 16" fill="none" className={iconDim} aria-hidden="true">
+          <path
+            d="M3.5 8.5L6.5 11.5L12.5 4.8"
+            stroke="currentColor"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
     </span>
   );
 }

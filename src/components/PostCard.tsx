@@ -19,7 +19,20 @@ import {
   Send,
 } from 'lucide-react';
 import type { AuthUser, CommentItem, PostItem } from '../types.ts';
-import { api, formatCompactNumber, formatTimeAgo } from '../lib/api.ts';
+import { formatCompactNumber, formatTimeAgo } from '../lib/api.ts';
+import {
+  addPostComment,
+  deletePost,
+  fetchPostComments,
+  recordPostView,
+  submitModerationReport,
+  togglePinPost,
+  togglePostBookmark,
+  togglePostLike,
+  togglePostRepost,
+  updatePostContent,
+  votePostPoll,
+} from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 import { VerificationBadges } from './LxyaBrand.tsx';
 
@@ -41,7 +54,7 @@ export function PostCard({
   onQuotePost?: (post: PostItem) => void;
   onOpenCommunity?: (slug: string) => void;
   onPostUpdated?: (post: PostItem) => void;
-  onPostDeleted?: (postId: number) => void;
+  onPostDeleted?: (postId: string) => void;
   onToast?: (msg: string) => void;
 }) {
   const cardRef = useRef<HTMLElement | null>(null);
@@ -71,7 +84,8 @@ export function PostCard({
 
   // Track genuine dwell view (800ms visible in viewport)
   useEffect(() => {
-    if (viewSentRef.current || post.status !== 'published') return;
+    if (viewSentRef.current || post.status !== 'published' || !currentUser) return;
+    if (currentUser.id === post.user_id) return;
     const el = cardRef.current;
     if (!el) return;
 
@@ -82,10 +96,9 @@ export function PostCard({
           timer = setTimeout(() => {
             if (viewSentRef.current) return;
             viewSentRef.current = true;
-            api
-              .post<{ counted: boolean }>(`/api/posts/${post.id}/view`)
-              .then((res) => {
-                if (res.counted) setViewsCount((v) => v + 1);
+            recordPostView(post, currentUser.id)
+              .then((counted) => {
+                if (counted) setViewsCount((v) => v + 1);
               })
               .catch(() => {});
           }, 800);
@@ -101,7 +114,7 @@ export function PostCard({
       if (timer) clearTimeout(timer);
       observer.disconnect();
     };
-  }, [post.id, post.status]);
+  }, [post.id, post.status, post.user_id, currentUser?.id]);
 
   const toggleLike = async () => {
     if (!currentUser) return onRequireAuth();
@@ -109,7 +122,7 @@ export function PostCard({
     setLiked(!prev);
     setLikesCount((c) => Math.max(0, c + (prev ? -1 : 1)));
     try {
-      const res = await api.post<{ liked: boolean; likes_count: number }>(`/api/posts/${post.id}/like`);
+      const res = await togglePostLike(post, currentUser);
       setLiked(res.liked);
       setLikesCount(res.likes_count);
     } catch {
@@ -121,7 +134,7 @@ export function PostCard({
   const toggleRepost = async () => {
     if (!currentUser) return onRequireAuth();
     try {
-      const res = await api.post<{ reposted: boolean; reposts_count: number }>(`/api/posts/${post.id}/repost`);
+      const res = await togglePostRepost(post, currentUser);
       setReposted(res.reposted);
       setRepostsCount(res.reposts_count);
       onToast?.(res.reposted ? 'Reposted to your followers' : 'Removed repost');
@@ -133,9 +146,9 @@ export function PostCard({
   const toggleBookmark = async () => {
     if (!currentUser) return onRequireAuth();
     try {
-      const res = await api.post<{ bookmarked: boolean }>(`/api/posts/${post.id}/bookmark`);
-      setBookmarked(res.bookmarked);
-      onToast?.(res.bookmarked ? 'Saved to bookmarks' : 'Removed from bookmarks');
+      const next = await togglePostBookmark(post.id, currentUser.id);
+      setBookmarked(next);
+      onToast?.(next ? 'Saved to bookmarks' : 'Removed from bookmarks');
     } catch (err) {
       onToast?.((err as Error).message);
     }
@@ -144,10 +157,8 @@ export function PostCard({
   const votePoll = async (optionIndex: number) => {
     if (!currentUser) return onRequireAuth();
     try {
-      const res = await api.post<{ poll: NonNullable<PostItem['poll']> }>(`/api/posts/${post.id}/poll-vote`, {
-        optionIndex,
-      });
-      setPoll((prev) => (prev ? { ...prev, ...res.poll } : res.poll));
+      const nextPoll = await votePostPoll(post.id, currentUser.id, optionIndex);
+      if (nextPoll) setPoll(nextPoll);
     } catch (err) {
       onToast?.((err as Error).message);
     }
@@ -159,8 +170,8 @@ export function PostCard({
     if (next && comments.length === 0) {
       setLoadingComments(true);
       try {
-        const res = await api.get<{ comments: CommentItem[] }>(`/api/posts/${post.id}`);
-        setComments(res.comments);
+        const list = await fetchPostComments(post.id);
+        setComments(list);
       } catch {
         // ignore
       } finally {
@@ -174,11 +185,13 @@ export function PostCard({
     if (!currentUser) return onRequireAuth();
     if (!commentText.trim()) return;
     try {
-      const res = await api.post<{ comment: CommentItem }>(`/api/posts/${post.id}/comments`, {
+      const created = await addPostComment({
+        post,
+        author: currentUser,
         text: commentText.trim(),
         parentCommentId: replyTo?.id ?? null,
       });
-      setComments((prev) => [...prev, res.comment]);
+      setComments((prev) => [...prev, created]);
       setCommentsCount((c) => c + 1);
       setCommentText('');
       setReplyTo(null);
@@ -189,9 +202,9 @@ export function PostCard({
 
   const handleSaveEdit = async () => {
     try {
-      const res = await api.patch<{ post: PostItem }>(`/api/posts/${post.id}`, { text: editText });
+      await updatePostContent(post.id, { text: editText });
       setEditing(false);
-      onPostUpdated?.(res.post);
+      onPostUpdated?.({ ...post, text: editText, edited_at: new Date().toISOString() });
       onToast?.('Post updated');
     } catch (err) {
       onToast?.((err as Error).message);
@@ -200,7 +213,7 @@ export function PostCard({
 
   const handleDelete = async () => {
     try {
-      await api.delete(`/api/posts/${post.id}`);
+      await deletePost(post.id);
       onPostDeleted?.(post.id);
       onToast?.('Post deleted');
     } catch (err) {
@@ -209,10 +222,11 @@ export function PostCard({
   };
 
   const handlePin = async () => {
+    if (!currentUser) return;
     try {
-      const res = await api.patch<{ post: PostItem }>(`/api/posts/${post.id}`, { pin: !post.is_pinned });
-      onPostUpdated?.(res.post);
-      onToast?.(!post.is_pinned ? 'Pinned to your profile' : 'Unpinned from profile');
+      const nextPinned = await togglePinPost(currentUser.id, post.id, !post.is_pinned);
+      onPostUpdated?.({ ...post, is_pinned: Boolean(nextPinned) });
+      onToast?.(nextPinned ? 'Pinned to your profile' : 'Unpinned from profile');
       setMenuOpen(false);
     } catch (err) {
       onToast?.((err as Error).message);
@@ -222,9 +236,10 @@ export function PostCard({
   const handleReport = async () => {
     if (!currentUser) return onRequireAuth();
     try {
-      await api.post('/api/reports', {
-        target_type: 'post',
-        target_id: post.id,
+      await submitModerationReport({
+        reporterId: currentUser.id,
+        targetType: 'post',
+        targetId: post.id,
         reason: 'Community guidelines concern',
       });
       setMenuOpen(false);
@@ -285,7 +300,7 @@ export function PostCard({
               >
                 {post.author.display_name}
               </button>
-              <VerificationBadges badges={post.author.badges} size="sm" />
+              <VerificationBadges badge={post.author.active_badge} size="sm" />
               <span className="text-xs text-[#655E7A] dark:text-[#9F97B8] truncate">
                 @{post.author.username}
               </span>
@@ -496,20 +511,6 @@ export function PostCard({
               {/* Quoted Post */}
               {post.quoted_post && (
                 <div className="mt-3 p-3.5 rounded-2xl border border-[#ECE8F6] dark:border-[#2B2640] bg-[#FCFBFF] dark:bg-[#13101F]">
-                  <div className="flex items-center gap-1.5 text-xs mb-1">
-                    <Avatar
-                      src={post.quoted_post.author.avatar_url}
-                      name={post.quoted_post.author.display_name}
-                      size="xs"
-                    />
-                    <span className="font-bold text-[#181424] dark:text-white">
-                      {post.quoted_post.author.display_name}
-                    </span>
-                    <VerificationBadges badges={post.quoted_post.author.badges} size="xs" />
-                    <span className="text-[#655E7A] dark:text-[#9F97B8]">
-                      @{post.quoted_post.author.username}
-                    </span>
-                  </div>
                   <p className="text-sm text-[#181424] dark:text-[#F6F4FF] line-clamp-3">
                     {post.quoted_post.text}
                   </p>
@@ -634,7 +635,7 @@ export function PostCard({
                           >
                             {c.author.display_name}
                           </button>
-                          <VerificationBadges badges={c.author.badges} size="xs" />
+                          <VerificationBadges badge={c.author.active_badge} size="xs" />
                           <span className="text-[#655E7A] dark:text-[#9F97B8]">
                             {formatTimeAgo(c.created_at)}
                           </span>

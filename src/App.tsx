@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Home,
   Compass,
@@ -23,8 +23,18 @@ import {
   X,
   Feather,
 } from 'lucide-react';
-import type { AuthUser, BadgeType, NavDestination, PostItem } from './types.ts';
-import { api, formatCompactNumber, getMemoryAuthToken, setMemoryAuthToken } from './lib/api.ts';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import { auth } from './firebase.ts';
+import type { ActiveBadge, AuthUser, NavDestination, PostItem } from './types.ts';
+import { formatCompactNumber } from './lib/api.ts';
+import {
+  createOrGetConversation,
+  fetchCurrentAuthUser,
+  fetchExploreData,
+  fetchPostsFeed,
+  logoutFirebase,
+  subscribeNotifications,
+} from './lib/firebaseService.ts';
 import { LxyaWordmark, VerificationBadges } from './components/LxyaBrand.tsx';
 import { Avatar } from './components/Avatar.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
@@ -42,6 +52,8 @@ import { SettingsView } from './components/SettingsView.tsx';
 import { AdminDashboardView } from './components/AdminDashboardView.tsx';
 
 export default function App() {
+  const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
+  const [onboardingFbUser, setOnboardingFbUser] = useState<FirebaseUser | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -52,7 +64,7 @@ export default function App() {
   const [profileUsername, setProfileUsername] = useState<string>('');
   const [exploreQuery, setExploreQuery] = useState<string>('');
   const [communitySlug, setCommunitySlug] = useState<string | null>(null);
-  const [activeConvId, setActiveConvId] = useState<number | null>(null);
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [quotePost, setQuotePost] = useState<PostItem | null>(null);
 
   // Theme state
@@ -62,19 +74,13 @@ export default function App() {
 
   // Feed state
   const [posts, setPosts] = useState<PostItem[]>([]);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
   const [feedLoading, setFeedLoading] = useState(true);
-  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   // Right rail discovery
-  const [railTrends, setRailTrends] = useState<Array<{ id: number; hashtag: string; category: string }>>([]);
+  const [railTrends, setRailTrends] = useState<Array<{ id: string; hashtag: string; category: string }>>([]);
   const [railCreators, setRailCreators] = useState<
-    Array<{ id: number; username: string; display_name: string; avatar_url: string; followers_count: number; badges: BadgeType[] }>
+    Array<{ id: string; username: string; display_name: string; avatar_url: string; followers_count: number; active_badge: ActiveBadge }>
   >([]);
-
-  // WebSocket ref
-  const [wsConnection, setWsConnection] = useState<WebSocket | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -89,102 +95,76 @@ export default function App() {
     root.classList.toggle('dark', isDark);
   }, [theme]);
 
-  const refreshMe = useCallback(() => {
-    api
-      .get<{ user: AuthUser | null; wsToken: string | null }>('/api/auth/me')
-      .then((res) => {
-        setCurrentUser(res.user);
-        if (res.wsToken) setMemoryAuthToken(res.wsToken);
-        if (res.user?.theme_preference) setTheme(res.user.theme_preference);
-      })
-      .catch(() => {})
-      .finally(() => setAuthLoading(false));
+  const refreshMe = useCallback(async (targetFbUser?: FirebaseUser | null) => {
+    const activeFb = targetFbUser ?? auth.currentUser;
+    if (!activeFb) {
+      setCurrentUser(null);
+      setOnboardingFbUser(null);
+      setAuthLoading(false);
+      return;
+    }
+    try {
+      const profile = await fetchCurrentAuthUser(activeFb);
+      if (profile) {
+        setCurrentUser(profile);
+        setOnboardingFbUser(null);
+        if (profile.theme_preference) setTheme(profile.theme_preference);
+      } else {
+        setCurrentUser(null);
+        setOnboardingFbUser(activeFb);
+        setAuthModalOpen(true);
+      }
+    } catch {
+      setCurrentUser(null);
+    } finally {
+      setAuthLoading(false);
+    }
   }, []);
 
+  // Firebase Auth listener
   useEffect(() => {
-    refreshMe();
-    api
-      .get<{
-        trendingHashtags: typeof railTrends;
-        suggestedCreators: typeof railCreators;
-      }>('/api/explore')
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFbUser(user);
+      refreshMe(user);
+    });
+    return () => unsub();
+  }, [refreshMe]);
+
+  // Real-time unread notification counter
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const unsub = subscribeNotifications(currentUser.id, (items) => {
+      const unread = items.filter((n) => !n.is_read).length;
+      setCurrentUser((prev) => (prev ? { ...prev, unread_notifications: unread } : prev));
+    });
+    return () => unsub();
+  }, [currentUser?.id]);
+
+  // Discovery rail
+  useEffect(() => {
+    if (authLoading) return;
+    fetchExploreData(currentUser?.id ?? null)
       .then((res) => {
         setRailTrends(res.trendingHashtags.slice(0, 5));
         setRailCreators(res.suggestedCreators.slice(0, 4));
       })
       .catch(() => {});
-  }, [refreshMe]);
-
-  // Connect WebSocket when authenticated
-  useEffect(() => {
-    const token = getMemoryAuthToken();
-    if (!currentUser || !token) {
-      setWsConnection(null);
-      return;
-    }
-
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`);
-    setWsConnection(ws);
-
-    ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data) as { type: string; notification?: { title: string } };
-        if (data.type === 'notification:new') {
-          setCurrentUser((u) => (u ? { ...u, unread_notifications: u.unread_notifications + 1 } : u));
-          if (data.notification?.title) showToast(data.notification.title);
-        } else if (data.type === 'message:new') {
-          setCurrentUser((u) => (u ? { ...u, unread_messages: u.unread_messages + 1 } : u));
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    return () => {
-      ws.close();
-    };
-  }, [currentUser?.id, showToast]);
+  }, [authLoading, currentUser?.id]);
 
   // Load Home Feed
-  const loadFeed = useCallback(
-    (targetPage: number, reset: boolean) => {
-      if (targetPage === 1) setFeedLoading(true);
-      api
-        .get<{ posts: PostItem[]; hasMore: boolean }>(`/api/posts?tab=${homeTab}&page=${targetPage}&limit=12`)
-        .then((res) => {
-          setPosts((prev) => (reset ? res.posts : [...prev, ...res.posts]));
-          setHasMore(res.hasMore);
-          setPage(targetPage);
-        })
-        .catch(() => {})
-        .finally(() => setFeedLoading(false));
-    },
-    [homeTab]
-  );
+  const loadFeed = useCallback(() => {
+    setFeedLoading(true);
+    fetchPostsFeed({ tab: homeTab, viewerUid: currentUser?.id ?? null, limitCount: 30 })
+      .then(setPosts)
+      .catch(() => setPosts([]))
+      .finally(() => setFeedLoading(false));
+  }, [homeTab, currentUser?.id]);
 
   useEffect(() => {
-    if (nav === 'home') {
-      loadFeed(1, true);
+    if (!authLoading && nav === 'home') {
+      loadFeed();
     }
-  }, [nav, homeTab, currentUser?.id, loadFeed]);
-
-  // Infinite scroll observer on Home feed
-  useEffect(() => {
-    if (nav !== 'home' || !hasMore || feedLoading) return;
-    const el = loadMoreRef.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          loadFeed(page + 1, false);
-        }
-      },
-      { threshold: 0.2 }
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [nav, hasMore, feedLoading, page, loadFeed]);
+  }, [authLoading, nav, loadFeed]);
 
   const openAuth = (mode: 'login' | 'signup' = 'signup') => {
     setAuthModalMode(mode);
@@ -198,13 +178,16 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const openChatWithUser = async (targetUserId: number) => {
+  const openChatWithUser = async (target: {
+    id: string;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+  }) => {
     if (!currentUser) return openAuth('login');
     try {
-      const res = await api.post<{ conversationId: number }>('/api/messages/conversations', {
-        participantIds: [targetUserId],
-      });
-      setActiveConvId(res.conversationId);
+      const convId = await createOrGetConversation(currentUser, [target]);
+      setActiveConvId(convId);
       setNav('messages');
     } catch (err) {
       showToast((err as Error).message);
@@ -212,9 +195,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await api.post('/api/auth/logout');
-    setMemoryAuthToken(null);
+    await logoutFirebase();
     setCurrentUser(null);
+    setOnboardingFbUser(null);
     setNav('home');
     showToast('Signed out');
   };
@@ -265,9 +248,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => openAuth('login')}
-            className="px-3 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-bold"
+            className="px-3 py-1.5 rounded-xl bg-[#7C5CFF] text-white text-xs font-bold whitespace-nowrap"
           >
-            Sign In
+            {fbUser ? 'Finish Setup' : 'Sign In'}
           </button>
         )}
       </header>
@@ -413,7 +396,7 @@ export default function App() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-1">
                       <span className="font-bold text-xs truncate">{currentUser.display_name}</span>
-                      <VerificationBadges badges={currentUser.badges} size="xs" />
+                      <VerificationBadges badge={currentUser.active_badge} size="xs" />
                     </div>
                     <p className="text-[11px] text-[#655E7A] truncate">@{currentUser.username}</p>
                   </div>
@@ -431,22 +414,24 @@ export default function App() {
               <div className="p-4 rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] space-y-2.5">
                 <p className="font-display font-bold text-sm">Join L✦YA Today</p>
                 <p className="text-xs text-[#655E7A] dark:text-[#9F97B8]">
-                  Earn LAYS for your views & unlock early OG badges.
+                  Earn LAYS for your views & unlock early OG checks.
                 </p>
                 <button
                   type="button"
                   onClick={() => openAuth('signup')}
                   className="w-full py-2.5 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white text-xs font-bold"
                 >
-                  Sign Up
+                  {fbUser ? 'Complete Profile' : 'Sign Up with Google'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openAuth('login')}
-                  className="w-full py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold"
-                >
-                  Log In
-                </button>
+                {!fbUser && (
+                  <button
+                    type="button"
+                    onClick={() => openAuth('login')}
+                    className="w-full py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold"
+                  >
+                    Log In
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -553,17 +538,6 @@ export default function App() {
                       onToast={showToast}
                     />
                   ))}
-                  {hasMore && (
-                    <div ref={loadMoreRef} className="py-4 text-center">
-                      <button
-                        type="button"
-                        onClick={() => loadFeed(page + 1, false)}
-                        className="px-5 py-2 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36] text-xs font-bold text-[#7C5CFF]"
-                      >
-                        Load more posts
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
             </>
@@ -605,6 +579,7 @@ export default function App() {
 
           {nav === 'notifications' && currentUser && (
             <NotificationsView
+              currentUser={currentUser}
               onOpenProfile={openProfile}
               onMarkReadSync={() => refreshMe()}
               onToast={showToast}
@@ -614,7 +589,6 @@ export default function App() {
           {nav === 'messages' && currentUser && (
             <MessagesView
               currentUser={currentUser}
-              wsConnection={wsConnection}
               initialConvId={activeConvId}
               onToast={showToast}
             />
@@ -643,7 +617,7 @@ export default function App() {
             <CreatorRewardsView
               currentUser={currentUser}
               initialTab={nav === 'wallet' ? 'wallet' : 'overview'}
-              onUserRefresh={refreshMe}
+              onUserRefresh={() => refreshMe()}
               onToast={showToast}
             />
           )}
@@ -781,7 +755,7 @@ export default function App() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1">
                         <span className="font-bold text-xs truncate group-hover:text-[#7C5CFF]">{c.display_name}</span>
-                        <VerificationBadges badges={c.badges} size="xs" />
+                        <VerificationBadges badge={c.active_badge} size="xs" />
                       </div>
                       <p className="text-[11px] text-[#655E7A] truncate">
                         @{c.username} · {formatCompactNumber(c.followers_count)} followers
@@ -833,14 +807,15 @@ export default function App() {
         })}
       </nav>
 
-      {/* Auth Modal */}
+      {/* Auth / Onboarding Modal */}
       <AuthModal
         isOpen={authModalOpen}
         initialMode={authModalMode}
+        onboardingFbUser={onboardingFbUser}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={(user, wsToken) => {
-          setMemoryAuthToken(wsToken);
+        onSuccess={(user) => {
           setCurrentUser(user);
+          setOnboardingFbUser(null);
           showToast(`Welcome to L✦YA, ${user.display_name}!`);
         }}
       />

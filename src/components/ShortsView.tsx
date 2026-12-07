@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Heart, MessageCircle, Repeat2, Share2, Eye, Play } from 'lucide-react';
 import type { AuthUser, PostItem } from '../types.ts';
-import { api, formatCompactNumber } from '../lib/api.ts';
+import { formatCompactNumber } from '../lib/api.ts';
+import {
+  fetchPostsFeed,
+  recordPostView,
+  togglePostLike,
+  togglePostRepost,
+} from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 import { VerificationBadges } from './LxyaBrand.tsx';
 
@@ -20,20 +26,22 @@ export function ShortsView({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api
-      .get<{ posts: PostItem[] }>('/api/posts?tab=shorts')
-      .then((res) => {
-        setShorts(res.posts);
-        res.posts.forEach((p) => {
-          api.post(`/api/posts/${p.id}/view`).catch(() => {});
-        });
+    setLoading(true);
+    fetchPostsFeed({ tab: 'shorts', viewerUid: currentUser?.id ?? null, limitCount: 30 })
+      .then((list) => {
+        setShorts(list);
+        if (currentUser) {
+          list.forEach((p) => {
+            recordPostView(p, currentUser.id).catch(() => {});
+          });
+        }
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [currentUser?.id]);
 
   const toggleLike = async (post: PostItem) => {
     if (!currentUser) return onRequireAuth();
-    const res = await api.post<{ liked: boolean; likes_count: number }>(`/api/posts/${post.id}/like`);
+    const res = await togglePostLike(post, currentUser);
     setShorts((prev) =>
       prev.map((s) => (s.id === post.id ? { ...s, viewer_liked: res.liked, likes_count: res.likes_count } : s))
     );
@@ -41,7 +49,7 @@ export function ShortsView({
 
   const toggleRepost = async (post: PostItem) => {
     if (!currentUser) return onRequireAuth();
-    const res = await api.post<{ reposted: boolean; reposts_count: number }>(`/api/posts/${post.id}/repost`);
+    const res = await togglePostRepost(post, currentUser);
     setShorts((prev) =>
       prev.map((s) => (s.id === post.id ? { ...s, viewer_reposted: res.reposted, reposts_count: res.reposts_count } : s))
     );
@@ -114,7 +122,7 @@ export function ShortsView({
                   >
                     <Avatar src={item.author.avatar_url} name={item.author.display_name} size="sm" />
                     <span className="font-bold text-sm">{item.author.display_name}</span>
-                    <VerificationBadges badges={item.author.badges} size="xs" />
+                    <VerificationBadges badge={item.author.active_badge} size="xs" />
                   </button>
                   <p className="text-sm leading-snug line-clamp-3 text-white/95">{item.text}</p>
                   <p className="text-xs text-white/75 inline-flex items-center gap-1.5 tabular-nums">

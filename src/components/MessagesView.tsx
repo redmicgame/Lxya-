@@ -2,9 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Search,
   Send,
-  Pin,
-  Archive,
-  VolumeX,
   ImagePlus,
   Mic,
   Square,
@@ -17,26 +14,32 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthUser, ChatMessage, ConversationItem } from '../types.ts';
-import { api, formatTimeAgo } from '../lib/api.ts';
+import { compressImageToDataUrl, formatTimeAgo, readSmallMediaAsDataUrl } from '../lib/api.ts';
+import {
+  createOrGetConversation,
+  deleteChatMessage,
+  editChatMessage,
+  searchPlatform,
+  sendChatMessage,
+  subscribeConversations,
+  subscribeMessages,
+  toggleChatReaction,
+} from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 
 export function MessagesView({
   currentUser,
-  wsConnection,
   initialConvId,
   onToast,
 }: {
   currentUser: AuthUser;
-  wsConnection: WebSocket | null;
-  initialConvId?: number | null;
+  initialConvId?: string | null;
   onToast: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState<'inbox' | 'requests' | 'archived'>('inbox');
   const [search, setSearch] = useState('');
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
-  const [activeConvId, setActiveConvId] = useState<number | null>(initialConvId ?? null);
+  const [activeConvId, setActiveConvId] = useState<string | null>(initialConvId ?? null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [typingUser, setTypingUser] = useState<string | null>(null);
 
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
@@ -47,140 +50,100 @@ export function MessagesView({
   // New conversation modal
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [userSearch, setUserSearch] = useState('');
-  const [foundUsers, setFoundUsers] = useState<Array<{ id: number; username: string; display_name: string; avatar_url: string }>>([]);
-  const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
+  const [foundUsers, setFoundUsers] = useState<
+    Array<{ id: string; username: string; display_name: string; avatar_url: string }>
+  >([]);
+  const [selectedUsers, setSelectedUsers] = useState<
+    Array<{ id: string; username: string; display_name: string; avatar_url: string }>
+  >([]);
   const [groupName, setGroupName] = useState('');
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  const loadConversations = () => {
-    api
-      .get<{ conversations: ConversationItem[] }>(`/api/messages/conversations?tab=${tab}&q=${encodeURIComponent(search)}`)
-      .then((res) => {
-        setConversations(res.conversations);
-        if (!activeConvId && res.conversations.length > 0) {
-          setActiveConvId(res.conversations[0].id);
-        }
-      })
-      .catch(() => {});
-  };
-
+  // Real-time conversations listener
   useEffect(() => {
-    loadConversations();
-  }, [tab, search]);
+    const unsub = subscribeConversations(currentUser.id, (items) => {
+      setConversations(items);
+      setActiveConvId((curr) => curr || items[0]?.id || null);
+    });
+    return () => unsub();
+  }, [currentUser.id]);
 
   useEffect(() => {
     if (initialConvId) setActiveConvId(initialConvId);
   }, [initialConvId]);
 
+  // Real-time active thread listener
   useEffect(() => {
     if (!activeConvId) {
       setMessages([]);
       return;
     }
-    api
-      .get<{ messages: ChatMessage[] }>(`/api/messages/conversations/${activeConvId}`)
-      .then((res) => {
-        setMessages(res.messages);
-        setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
-      })
-      .catch(() => {});
+    const unsub = subscribeMessages(activeConvId, (msgs) => {
+      setMessages(msgs);
+      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+    });
+    return () => unsub();
   }, [activeConvId]);
-
-  // Listen to real-time WebSocket chat events
-  useEffect(() => {
-    if (!wsConnection) return;
-    const handler = (ev: MessageEvent) => {
-      try {
-        const data = JSON.parse(ev.data) as {
-          type: string;
-          conversationId?: number;
-          message?: ChatMessage;
-          messageId?: number;
-          text?: string;
-          reactions?: Array<{ emoji: string; user_id: number }>;
-          username?: string;
-          isTyping?: boolean;
-        };
-        if (data.type === 'message:new' && data.message) {
-          if (data.conversationId === activeConvId) {
-            setMessages((prev) => (prev.some((m) => m.id === data.message!.id) ? prev : [...prev, data.message!]));
-            setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
-          }
-          loadConversations();
-        } else if (data.type === 'message:updated' && data.conversationId === activeConvId) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === data.messageId ? { ...m, text: data.text || m.text, is_edited: true } : m))
-          );
-        } else if (data.type === 'message:deleted' && data.conversationId === activeConvId) {
-          setMessages((prev) => prev.map((m) => (m.id === data.messageId ? { ...m, is_deleted: true, text: '' } : m)));
-        } else if (data.type === 'message:reactions' && data.conversationId === activeConvId) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === data.messageId ? { ...m, reactions: data.reactions || [] } : m))
-          );
-        } else if (data.type === 'typing' && data.conversationId === activeConvId) {
-          setTypingUser(data.isTyping ? data.username || 'Someone' : null);
-        }
-      } catch {
-        // ignore
-      }
-    };
-    wsConnection.addEventListener('message', handler);
-    return () => wsConnection.removeEventListener('message', handler);
-  }, [wsConnection, activeConvId]);
 
   useEffect(() => {
     if (!newChatOpen) return;
-    api
-      .get<{ accounts: typeof foundUsers }>(`/api/search?q=${encodeURIComponent(userSearch)}&filter=accounts`)
+    searchPlatform({
+      queryText: userSearch,
+      filter: 'accounts',
+      category: 'All',
+      viewerUid: currentUser.id,
+    })
       .then((res) => setFoundUsers(res.accounts.filter((a) => a.id !== currentUser.id)))
       .catch(() => {});
-  }, [newChatOpen, userSearch]);
-
-  const sendTyping = (isTyping: boolean) => {
-    if (wsConnection && wsConnection.readyState === WebSocket.OPEN && activeConvId) {
-      wsConnection.send(JSON.stringify({ type: 'typing', conversationId: activeConvId, isTyping }));
-    }
-  };
+  }, [newChatOpen, userSearch, currentUser.id]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeConvId) return;
-    if (editingMsg) {
-      await api.patch(`/api/messages/${editingMsg.id}`, { text });
-      setEditingMsg(null);
+    try {
+      if (editingMsg) {
+        await editChatMessage(activeConvId, editingMsg.id, text);
+        setEditingMsg(null);
+        setText('');
+        return;
+      }
+      if (!text.trim()) return;
+      const body = text.trim();
       setText('');
-      return;
+      const rId = replyTo?.id ?? null;
+      setReplyTo(null);
+      await sendChatMessage({
+        convId: activeConvId,
+        sender: currentUser,
+        text: body,
+        replyToId: rId,
+      });
+      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+    } catch (err) {
+      onToast((err as Error).message);
     }
-    if (!text.trim()) return;
-    sendTyping(false);
-    const res = await api.post<{ message: ChatMessage }>(`/api/messages/conversations/${activeConvId}/messages`, {
-      text: text.trim(),
-      reply_to_id: replyTo?.id ?? null,
-    });
-    setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
-    setText('');
-    setReplyTo(null);
-    setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
-    loadConversations();
   };
 
-  const handleMediaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activeConvId) return;
     const isVid = file.type.startsWith('video/');
-    const reader = new FileReader();
-    reader.onload = async () => {
-      if (typeof reader.result === 'string') {
-        const res = await api.post<{ message: ChatMessage }>(`/api/messages/conversations/${activeConvId}/messages`, {
-          text: '',
-          media_url: reader.result,
-          media_type: isVid ? 'video' : 'image',
-        });
-        setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const dataUrl = isVid
+        ? await readSmallMediaAsDataUrl(file, 240_000)
+        : await compressImageToDataUrl(file, 720, 0.72);
+      await sendChatMessage({
+        convId: activeConvId,
+        sender: currentUser,
+        text: '',
+        mediaUrl: dataUrl,
+        mediaType: isVid ? 'video' : 'image',
+      });
+    } catch (err) {
+      onToast((err as Error).message);
+    }
+    e.target.value = '';
   };
 
   const toggleVoiceRecording = async () => {
@@ -200,12 +163,16 @@ export function MessagesView({
         const blob = new Blob(chunks, { type: 'audio/webm' });
         const reader = new FileReader();
         reader.onload = async () => {
-          if (typeof reader.result === 'string') {
-            const res = await api.post<{ message: ChatMessage }>(
-              `/api/messages/conversations/${activeConvId}/messages`,
-              { text: 'Voice message', media_url: reader.result, media_type: 'audio' }
-            );
-            setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
+          if (typeof reader.result === 'string' && reader.result.length <= 290_000) {
+            await sendChatMessage({
+              convId: activeConvId,
+              sender: currentUser,
+              text: 'Voice message',
+              mediaUrl: reader.result,
+              mediaType: 'audio',
+            });
+          } else {
+            onToast('Voice clip too long — keep voice notes short.');
           }
         };
         reader.readAsDataURL(blob);
@@ -219,22 +186,27 @@ export function MessagesView({
   };
 
   const startConversation = async () => {
-    if (selectedUserIds.length === 0) return;
+    if (selectedUsers.length === 0) return;
     try {
-      const res = await api.post<{ conversationId: number }>('/api/messages/conversations', {
-        participantIds: selectedUserIds,
-        isGroup: selectedUserIds.length > 1 || Boolean(groupName.trim()),
-        name: groupName.trim() || 'Group Chat',
-      });
+      const convId = await createOrGetConversation(
+        currentUser,
+        selectedUsers,
+        selectedUsers.length > 1 || Boolean(groupName.trim()),
+        groupName.trim() || 'Group Chat'
+      );
       setNewChatOpen(false);
-      setSelectedUserIds([]);
+      setSelectedUsers([]);
       setGroupName('');
-      setActiveConvId(res.conversationId);
-      loadConversations();
+      setActiveConvId(convId);
     } catch (err) {
       onToast((err as Error).message);
     }
   };
+
+  const filteredConversations = conversations.filter((c) => {
+    const q = search.trim().toLowerCase();
+    return !q || c.name.toLowerCase().includes(q) || c.last_message_text.toLowerCase().includes(q);
+  });
 
   const activeConv = conversations.find((c) => c.id === activeConvId) || null;
 
@@ -265,69 +237,39 @@ export function MessagesView({
               className="w-full pl-9 pr-3 py-2 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] text-xs focus:outline-none"
             />
           </div>
-
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F4F1FC] dark:bg-[#231F36]">
-            {(['inbox', 'requests', 'archived'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTab(t)}
-                className={`flex-1 py-1.5 rounded-lg text-xs font-semibold capitalize ${
-                  tab === t
-                    ? 'bg-white dark:bg-[#181526] text-[#181424] dark:text-white shadow-sm'
-                    : 'text-[#655E7A] dark:text-[#9F97B8]'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-[#F2EFFA] dark:divide-[#242038]">
-          {conversations.length === 0 ? (
+          {filteredConversations.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#655E7A] dark:text-[#9F97B8]">
-              No conversations in {tab}. Click + to start chatting!
+              No conversations yet. Click + to start chatting!
             </div>
           ) : (
-            conversations.map((conv) => {
-              const otherOnline = !conv.is_group && conv.members.some((m) => m.user_id !== currentUser.id && m.is_online);
-              return (
-                <button
-                  key={conv.id}
-                  type="button"
-                  onClick={() => setActiveConvId(conv.id)}
-                  className={`w-full p-3.5 text-left flex items-center gap-3 transition-colors ${
-                    activeConvId === conv.id
-                      ? 'bg-[#F4F1FC] dark:bg-[#231F36]'
-                      : 'hover:bg-[#F9F7FD] dark:hover:bg-[#1E1A30]'
-                  }`}
-                >
-                  <Avatar src={conv.avatar_url} name={conv.name} size="md" online={otherOnline} />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm truncate flex items-center gap-1.5">
-                        {conv.is_pinned && <Pin className="w-3 h-3 text-[#7C5CFF] shrink-0" />}
-                        {conv.name}
-                      </span>
-                      <span className="text-[11px] text-[#655E7A] shrink-0">
-                        {formatTimeAgo(conv.last_message_at)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] truncate">
-                        {conv.last_message?.text || 'No messages yet'}
-                      </p>
-                      {conv.unread_count > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-[#F43F8E] text-white text-[10px] font-bold">
-                          {conv.unread_count}
-                        </span>
-                      )}
-                    </div>
+            filteredConversations.map((conv) => (
+              <button
+                key={conv.id}
+                type="button"
+                onClick={() => setActiveConvId(conv.id)}
+                className={`w-full p-3.5 text-left flex items-center gap-3 transition-colors ${
+                  activeConvId === conv.id
+                    ? 'bg-[#F4F1FC] dark:bg-[#231F36]'
+                    : 'hover:bg-[#F9F7FD] dark:hover:bg-[#1E1A30]'
+                }`}
+              >
+                <Avatar src={conv.avatar_url} name={conv.name} size="md" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-sm truncate">{conv.name}</span>
+                    <span className="text-[11px] text-[#655E7A] shrink-0">
+                      {formatTimeAgo(conv.last_message_at)}
+                    </span>
                   </div>
-                </button>
-              );
-            })
+                  <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] truncate mt-0.5">
+                    {conv.last_message_text || 'No messages yet'}
+                  </p>
+                </div>
+              </button>
+            ))
           )}
         </div>
       </div>
@@ -348,82 +290,16 @@ export function MessagesView({
                 <div className="min-w-0">
                   <p className="font-bold text-sm truncate">{activeConv.name}</p>
                   <p className="text-[11px] text-[#655E7A] dark:text-[#9F97B8]">
-                    {typingUser
-                      ? `${typingUser} is typing...`
-                      : activeConv.is_group
-                      ? `${activeConv.members.length} members`
-                      : activeConv.members.some((m) => m.user_id !== currentUser.id && m.is_online)
-                      ? 'Online now'
-                      : 'Direct message'}
+                    {activeConv.is_group ? `${activeConv.members.length} members` : 'Direct message'}
                   </p>
                 </div>
-              </div>
-              <div className="flex items-center gap-1">
-                {activeConv.is_request && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.patch(`/api/messages/conversations/${activeConv.id}/preferences`, {
-                        accept_request: true,
-                      });
-                      setTab('inbox');
-                      loadConversations();
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-500 text-white text-xs font-bold mr-1"
-                  >
-                    Accept
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.patch(`/api/messages/conversations/${activeConv.id}/preferences`, {
-                      is_pinned: !activeConv.is_pinned,
-                    });
-                    loadConversations();
-                  }}
-                  title="Pin conversation"
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                    activeConv.is_pinned ? 'text-[#7C5CFF] bg-[#7C5CFF]/10' : 'text-[#655E7A]'
-                  }`}
-                >
-                  <Pin className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.patch(`/api/messages/conversations/${activeConv.id}/preferences`, {
-                      is_muted: !activeConv.is_muted,
-                    });
-                    loadConversations();
-                  }}
-                  title="Mute conversation"
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                    activeConv.is_muted ? 'text-[#F43F8E] bg-[#F43F8E]/10' : 'text-[#655E7A]'
-                  }`}
-                >
-                  <VolumeX className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.patch(`/api/messages/conversations/${activeConv.id}/preferences`, {
-                      is_archived: !activeConv.is_archived,
-                    });
-                    setActiveConvId(null);
-                    loadConversations();
-                  }}
-                  title="Archive conversation"
-                  className="w-9 h-9 rounded-xl flex items-center justify-center text-[#655E7A]"
-                >
-                  <Archive className="w-4 h-4" />
-                </button>
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {messages.map((m) => {
                 const isMine = m.sender_id === currentUser.id;
+                const reactionEntries = Object.entries(m.reactions || {}).filter(([, list]) => list.length > 0);
                 return (
                   <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                     <div
@@ -459,7 +335,7 @@ export function MessagesView({
                             <button
                               key={em}
                               type="button"
-                              onClick={() => api.post(`/api/messages/${m.id}/react`, { emoji: em })}
+                              onClick={() => toggleChatReaction(activeConv.id, m, currentUser.id, em)}
                               className="hover:scale-125 transition-transform"
                             >
                               {em}
@@ -482,7 +358,7 @@ export function MessagesView({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => api.delete(`/api/messages/${m.id}`)}
+                                onClick={() => deleteChatMessage(activeConv.id, m.id)}
                                 title="Delete"
                               >
                                 <Trash2 className="w-3 h-3" />
@@ -493,11 +369,11 @@ export function MessagesView({
                       )}
                     </div>
 
-                    {m.reactions.length > 0 && (
+                    {reactionEntries.length > 0 && (
                       <div className="flex items-center gap-1 mt-0.5 text-xs">
-                        {m.reactions.map((r, i) => (
-                          <span key={i} className="px-1.5 py-0.5 rounded-full bg-[#F4F1FC] dark:bg-[#231F36]">
-                            {r.emoji}
+                        {reactionEntries.map(([emoji, list]) => (
+                          <span key={emoji} className="px-1.5 py-0.5 rounded-full bg-[#F4F1FC] dark:bg-[#231F36]">
+                            {emoji} {list.length > 1 ? list.length : ''}
                           </span>
                         ))}
                       </div>
@@ -550,10 +426,7 @@ export function MessagesView({
               <input
                 type="text"
                 value={text}
-                onChange={(e) => {
-                  setText(e.target.value);
-                  sendTyping(e.target.value.length > 0);
-                }}
+                onChange={(e) => setText(e.target.value)}
                 placeholder="Write a message..."
                 className="flex-1 px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm focus:outline-none focus:ring-2 focus:ring-[#7C5CFF]"
               />
@@ -586,7 +459,7 @@ export function MessagesView({
               placeholder="Search people by name or @username..."
               className="w-full px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
             />
-            {selectedUserIds.length > 1 && (
+            {selectedUsers.length > 1 && (
               <input
                 type="text"
                 value={groupName}
@@ -597,13 +470,13 @@ export function MessagesView({
             )}
             <div className="max-h-56 overflow-y-auto space-y-1.5">
               {foundUsers.map((u) => {
-                const picked = selectedUserIds.includes(u.id);
+                const picked = selectedUsers.some((x) => x.id === u.id);
                 return (
                   <button
                     key={u.id}
                     type="button"
                     onClick={() =>
-                      setSelectedUserIds((prev) => (picked ? prev.filter((x) => x !== u.id) : [...prev, u.id]))
+                      setSelectedUsers((prev) => (picked ? prev.filter((x) => x.id !== u.id) : [...prev, u]))
                     }
                     className={`w-full p-2.5 rounded-2xl flex items-center justify-between text-left ${
                       picked ? 'bg-[#7C5CFF]/15 border border-[#7C5CFF]' : 'bg-[#F7F5FC] dark:bg-[#231F36]'
@@ -620,14 +493,17 @@ export function MessagesView({
                   </button>
                 );
               })}
+              {foundUsers.length === 0 && (
+                <p className="text-xs text-center text-[#655E7A] py-4">No other users found yet.</p>
+              )}
             </div>
             <button
               type="button"
-              disabled={selectedUserIds.length === 0}
+              disabled={selectedUsers.length === 0}
               onClick={startConversation}
               className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white font-bold text-sm disabled:opacity-40"
             >
-              {selectedUserIds.length > 1 ? 'Create Group Chat' : 'Start Chat'}
+              {selectedUsers.length > 1 ? 'Create Group Chat' : 'Start Chat'}
             </button>
           </div>
         </div>

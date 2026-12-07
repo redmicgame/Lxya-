@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Search, Flame, Users, Megaphone } from 'lucide-react';
-import type { AuthUser, BadgeType, CommunityItem, PostItem } from '../types.ts';
-import { api, formatCompactNumber } from '../lib/api.ts';
+import type { ActiveBadge, AuthUser, CommunityItem, PostItem } from '../types.ts';
+import { formatCompactNumber } from '../lib/api.ts';
+import { fetchExploreData, searchPlatform, toggleFollowUser } from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
 import { VerificationBadges } from './LxyaBrand.tsx';
 import { PostCard } from './PostCard.tsx';
@@ -39,25 +40,25 @@ export function ExploreView({
   const [filter, setFilter] = useState<'popular' | 'recent' | 'accounts'>('popular');
   const [category, setCategory] = useState('All');
 
-  const [trendingHashtags, setTrendingHashtags] = useState<Array<{ id: number; hashtag: string; category: string }>>([]);
+  const [trendingHashtags, setTrendingHashtags] = useState<Array<{ id: string; hashtag: string; category: string }>>([]);
   const [suggestedCreators, setSuggestedCreators] = useState<
     Array<{
-      id: number;
+      id: string;
       username: string;
       display_name: string;
       bio: string;
       avatar_url: string;
       followers_count: number;
-      badges: BadgeType[];
+      active_badge: ActiveBadge;
       is_following: boolean;
     }>
   >([]);
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [accounts, setAccounts] = useState<
-    Array<{ id: number; username: string; display_name: string; bio: string; avatar_url: string; followers_count: number; badges: BadgeType[] }>
+    Array<{ id: string; username: string; display_name: string; bio: string; avatar_url: string; followers_count: number; active_badge: ActiveBadge; is_following?: boolean }>
   >([]);
   const [communities, setCommunities] = useState<CommunityItem[]>([]);
-  const [announcements, setAnnouncements] = useState<Array<{ id: number; title: string; body: string }>>([]);
+  const [announcements, setAnnouncements] = useState<Array<{ id: string; title: string; body: string }>>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -67,14 +68,7 @@ export function ExploreView({
   useEffect(() => {
     setLoading(true);
     if (!query.trim() && category === 'All' && filter === 'popular') {
-      api
-        .get<{
-          trendingHashtags: typeof trendingHashtags;
-          suggestedCreators: typeof suggestedCreators;
-          trendingPosts: PostItem[];
-          communities: CommunityItem[];
-          announcements: typeof announcements;
-        }>('/api/explore')
+      fetchExploreData(currentUser?.id ?? null)
         .then((res) => {
           setTrendingHashtags(res.trendingHashtags);
           setSuggestedCreators(res.suggestedCreators);
@@ -85,12 +79,12 @@ export function ExploreView({
         .catch(() => {})
         .finally(() => setLoading(false));
     } else {
-      api
-        .get<{
-          accounts: typeof accounts;
-          posts: PostItem[];
-          communities: CommunityItem[];
-        }>(`/api/search?q=${encodeURIComponent(query)}&filter=${filter}&category=${encodeURIComponent(category)}`)
+      searchPlatform({
+        queryText: query,
+        filter,
+        category,
+        viewerUid: currentUser?.id ?? null,
+      })
         .then((res) => {
           setAccounts(res.accounts);
           setPosts(res.posts);
@@ -99,15 +93,31 @@ export function ExploreView({
         .catch(() => {})
         .finally(() => setLoading(false));
     }
-  }, [query, filter, category]);
+  }, [query, filter, category, currentUser?.id]);
 
-  const toggleFollowCreator = async (creatorId: number) => {
+  const toggleFollowCreator = async (creator: {
+    id: string;
+    username: string;
+    display_name: string;
+    bio: string;
+    avatar_url: string;
+    followers_count: number;
+    active_badge: ActiveBadge;
+    is_following?: boolean;
+  }) => {
     if (!currentUser) return onRequireAuth();
     try {
-      const res = await api.post<{ status: string; followers_count: number }>(`/api/users/${creatorId}/follow`);
+      const res = await toggleFollowUser(currentUser, creator);
       setSuggestedCreators((prev) =>
         prev.map((c) =>
-          c.id === creatorId
+          c.id === creator.id
+            ? { ...c, is_following: res.status === 'following', followers_count: res.followers_count }
+            : c
+        )
+      );
+      setAccounts((prev) =>
+        prev.map((c) =>
+          c.id === creator.id
             ? { ...c, is_following: res.status === 'following', followers_count: res.followers_count }
             : c
         )
@@ -231,18 +241,18 @@ export function ExploreView({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1">
                       <span className="font-bold text-sm truncate">{c.display_name}</span>
-                      <VerificationBadges badges={c.badges} size="xs" />
+                      <VerificationBadges badge={c.active_badge} size="xs" />
                     </div>
                     <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] truncate">
                       @{c.username} · {formatCompactNumber(c.followers_count)} followers
                     </p>
                   </div>
                 </button>
-                {'is_following' in c && (
+                {typeof c.is_following === 'boolean' && (
                   <button
                     type="button"
-                    onClick={() => toggleFollowCreator(c.id)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors ${
+                    onClick={() => toggleFollowCreator(c)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors whitespace-nowrap ${
                       c.is_following
                         ? 'bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-[#181424] dark:text-white'
                         : 'bg-[#7C5CFF] text-white'
@@ -269,7 +279,7 @@ export function ExploreView({
                 onClick={() => onOpenCommunity(comm.slug)}
                 className="text-left p-3.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] hover:border-[#7C5CFF] border border-transparent transition-colors flex items-center gap-3"
               >
-                <Avatar src={comm.avatar_url || comm.banner_url} name={comm.name} size="md" />
+                <Avatar src={comm.banner_url} name={comm.name} size="md" />
                 <div className="min-w-0">
                   <p className="font-bold text-sm truncate">{comm.name}</p>
                   <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] truncate">

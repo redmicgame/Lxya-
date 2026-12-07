@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Sun, Moon, Monitor, Download, ShieldAlert, CheckCircle2 } from 'lucide-react';
-import type { AuthUser } from '../types.ts';
-import { api } from '../lib/api.ts';
+import { Sun, Moon, Monitor, Download, CheckCircle2, Award, Check } from 'lucide-react';
+import type { ActiveBadge, AuthUser } from '../types.ts';
+import {
+  deactivateMyAccount,
+  exportAccountArchive,
+  fetchBlockedAndMuted,
+  setActiveVerificationBadge,
+  submitAppeal,
+  toggleBlockUser,
+  toggleMuteUser,
+  updatePrivacyAndPrefs,
+} from '../lib/firebaseService.ts';
+import { BADGE_META, VerificationBadges } from './LxyaBrand.tsx';
 
 export function SettingsView({
   currentUser,
@@ -19,12 +29,6 @@ export function SettingsView({
   onToast: (msg: string) => void;
 }) {
   const [section, setSection] = useState<'account' | 'privacy' | 'appearance' | 'notifications'>('account');
-
-  // Account
-  const [email, setEmail] = useState(currentUser.email);
-  const [username, setUsername] = useState(currentUser.username);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [appealText, setAppealText] = useState('');
 
   // Privacy
@@ -37,39 +41,34 @@ export function SettingsView({
   const [notifPrefs, setNotifPrefs] = useState(currentUser.notification_prefs);
 
   const [blockedMuted, setBlockedMuted] = useState<{
-    blocked: Array<{ user_id: number; username: string; display_name: string }>;
-    muted: Array<{ user_id: number; username: string; display_name: string }>;
+    blocked: Array<{ user_id: string; username: string }>;
+    muted: Array<{ user_id: string; username: string }>;
   }>({ blocked: [], muted: [] });
 
   useEffect(() => {
-    api
-      .get<typeof blockedMuted>('/api/settings/blocked-muted')
+    fetchBlockedAndMuted(currentUser.id)
       .then(setBlockedMuted)
       .catch(() => {});
-  }, []);
+  }, [currentUser.id]);
 
-  const saveAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSelectBadge = async (choice: ActiveBadge) => {
     try {
-      const res = await api.patch<{ user: AuthUser }>('/api/settings/account', {
-        email: email !== currentUser.email ? email : undefined,
-        username: username !== currentUser.username ? username : undefined,
-        currentPassword: newPassword ? currentPassword : undefined,
-        newPassword: newPassword || undefined,
-      });
-      onUserUpdated(res.user);
-      setCurrentPassword('');
-      setNewPassword('');
-      onToast('Account settings updated');
+      const updated = await setActiveVerificationBadge(currentUser, choice);
+      onUserUpdated(updated);
+      onToast(
+        choice === 'none'
+          ? 'Verification mark hidden'
+          : `Displayed mark switched to ${BADGE_META[choice].shortLabel}`
+      );
     } catch (err) {
       onToast((err as Error).message);
     }
   };
 
-  const savePrivacyOrNotifs = async (patch: Record<string, unknown>) => {
+  const savePrivacyOrNotifs = async (patch: Parameters<typeof updatePrivacyAndPrefs>[1]) => {
     try {
-      const res = await api.patch<{ user: AuthUser }>('/api/settings/privacy', patch);
-      onUserUpdated(res.user);
+      await updatePrivacyAndPrefs(currentUser.id, patch);
+      onUserUpdated({ ...currentUser, ...patch });
       onToast('Preferences saved');
     } catch (err) {
       onToast((err as Error).message);
@@ -77,7 +76,7 @@ export function SettingsView({
   };
 
   const downloadAccountData = async () => {
-    const data = await api.get<unknown>('/api/settings/export');
+    const data = await exportAccountArchive(currentUser);
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -86,12 +85,6 @@ export function SettingsView({
     a.click();
     URL.revokeObjectURL(url);
     onToast('Account archive downloaded');
-  };
-
-  const verifyEmailDirect = async () => {
-    const res = await api.post<{ user: AuthUser }>('/api/auth/verify-email', { confirmDirect: true });
-    if (res.user) onUserUpdated(res.user);
-    onToast('Email verified!');
   };
 
   return (
@@ -118,73 +111,66 @@ export function SettingsView({
 
       {section === 'account' && (
         <div className="space-y-4">
-          {!currentUser.email_verified && (
-            <div className="p-4 rounded-3xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 flex items-center justify-between gap-3">
-              <div className="text-xs text-amber-800 dark:text-amber-300">
-                <strong>Verify your email</strong> ({currentUser.email}) to secure your account recovery.
+          <div className="p-4 rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="w-4 h-4" /> Connected via Google Authentication ({currentUser.email})
+            </div>
+            <p className="text-xs text-[#655E7A] dark:text-[#9F97B8]">
+              Handle: <strong className="text-[#181424] dark:text-white">@{currentUser.username}</strong> · Member #{currentUser.registration_number}
+            </p>
+          </div>
+
+          {/* Single Active Verification Mark Picker */}
+          <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-[#7C5CFF]" />
+              <h3 className="font-display font-bold text-base">Verification Mark Display</h3>
+            </div>
+            <p className="text-xs text-[#655E7A] dark:text-[#9F97B8]">
+              Only ONE verification checkmark can be displayed next to your name at a time. Choose which earned mark you want active:
+            </p>
+            {currentUser.earned_badges.length === 0 ? (
+              <p className="text-xs text-[#655E7A] italic">
+                You haven’t unlocked a verification mark yet. Reach 1,000 followers (Pink) or join Creator Rewards (Blue)!
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {currentUser.earned_badges.map((b) => {
+                  const active = currentUser.active_badge === b;
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => handleSelectBadge(b)}
+                      className={`p-3 rounded-2xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                        active
+                          ? 'border-[#7C5CFF] bg-[#7C5CFF]/10'
+                          : 'border-[#ECE8F6] dark:border-[#2B2640] bg-[#F7F5FC] dark:bg-[#231F36]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <VerificationBadges badge={b} size="sm" />
+                        <span className="text-xs font-bold truncate">{BADGE_META[b].shortLabel}</span>
+                      </div>
+                      {active && <Check className="w-4 h-4 text-[#7C5CFF] shrink-0" />}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => handleSelectBadge('none')}
+                  className={`p-3 rounded-2xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                    currentUser.active_badge === 'none'
+                      ? 'border-[#7C5CFF] bg-[#7C5CFF]/10'
+                      : 'border-[#ECE8F6] dark:border-[#2B2640] bg-[#F7F5FC] dark:bg-[#231F36]'
+                  }`}
+                >
+                  <span className="text-xs font-bold">Hide Verification Mark</span>
+                  {currentUser.active_badge === 'none' && <Check className="w-4 h-4 text-[#7C5CFF] shrink-0" />}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={verifyEmailDirect}
-                className="px-3.5 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-bold shrink-0"
-              >
-                Verify Now
-              </button>
-            </div>
-          )}
-
-          {currentUser.email_verified && (
-            <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" /> Email verified ({currentUser.email})
-            </div>
-          )}
-
-          <form
-            onSubmit={saveAccount}
-            className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-5 space-y-3.5"
-          >
-            <h3 className="font-display font-bold text-base">Account Details</h3>
-            <div>
-              <label className="block text-xs font-semibold text-[#655E7A] mb-1">Email</label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#655E7A] mb-1">Username</label>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
-                className="w-full px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Current password (to change)"
-                className="px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
-              />
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="New password (8+ chars)"
-                className="px-4 py-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
-              />
-            </div>
-            <button
-              type="submit"
-              className="px-5 py-2.5 rounded-2xl bg-[#7C5CFF] text-white text-sm font-bold"
-            >
-              Save Account Changes
-            </button>
-          </form>
+            )}
+          </div>
 
           <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-5 space-y-3">
             <h3 className="font-display font-bold text-base">Data, Appeals & Account Actions</h3>
@@ -209,12 +195,15 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!appealText.trim()) return;
-                    await api.post('/api/appeals', { reason: appealText });
-                    setAppealText('');
-                    onToast('Appeal submitted to moderation');
+                    try {
+                      await submitAppeal(currentUser, appealText);
+                      setAppealText('');
+                      onToast('Appeal submitted to moderation');
+                    } catch (err) {
+                      onToast((err as Error).message);
+                    }
                   }}
-                  className="px-4 py-2 rounded-2xl bg-[#7C5CFF] text-white text-xs font-bold"
+                  className="px-4 py-2 rounded-2xl bg-[#7C5CFF] text-white text-xs font-bold whitespace-nowrap"
                 >
                   Submit
                 </button>
@@ -225,22 +214,12 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={async () => {
-                  await api.patch('/api/settings/account', { action: 'deactivate' });
+                  await deactivateMyAccount(currentUser.id);
                   onLoggedOut();
                 }}
                 className="px-4 py-2 rounded-2xl border border-amber-300 text-amber-700 dark:text-amber-300 text-xs font-bold"
               >
                 Deactivate Account
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await api.patch('/api/settings/account', { action: 'delete' });
-                  onLoggedOut();
-                }}
-                className="px-4 py-2 rounded-2xl bg-rose-600 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <ShieldAlert className="w-3.5 h-3.5" /> Delete Account Permanently
               </button>
             </div>
           </div>
@@ -353,7 +332,7 @@ export function SettingsView({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.post(`/api/users/${b.user_id}/block`);
+                        await toggleBlockUser(currentUser.id, b.user_id, b.username);
                         setBlockedMuted((prev) => ({ ...prev, blocked: prev.blocked.filter((x) => x.user_id !== b.user_id) }));
                       }}
                       className="font-bold text-[#7C5CFF]"
@@ -368,7 +347,7 @@ export function SettingsView({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.post(`/api/users/${m.user_id}/mute`);
+                        await toggleMuteUser(currentUser.id, m.user_id, m.username);
                         setBlockedMuted((prev) => ({ ...prev, muted: prev.muted.filter((x) => x.user_id !== m.user_id) }));
                       }}
                       className="font-bold text-[#7C5CFF]"
