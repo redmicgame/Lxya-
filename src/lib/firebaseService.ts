@@ -31,6 +31,7 @@ import type {
   PostItem,
   PublicProfile,
   StoryItem,
+  TypingUser,
 } from '../types.ts';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'remixrollin@gmail.com';
@@ -1882,6 +1883,7 @@ export async function createOrGetConversation(
 ): Promise<string> {
   const uniqueIds = Array.from(new Set([me.id, ...participants.map((p) => p.id)]));
   if (uniqueIds.length < 2) throw new Error('Select at least one person to message.');
+  if (uniqueIds.length > 10) throw new Error('Group chats can have up to 10 members.');
 
   try {
     if (!isGroup && uniqueIds.length === 2) {
@@ -1906,8 +1908,8 @@ export async function createOrGetConversation(
 
     await setDoc(doc(db, 'conversations', convId), {
       isGroup: isGroup || uniqueIds.length > 2,
-      name: isGroup || uniqueIds.length > 2 ? clampStr(groupName, 60) : clampStr(participants[0].display_name, 60),
-      memberIds: uniqueIds.slice(0, 25),
+      name: isGroup || uniqueIds.length > 2 ? clampStr(groupName || 'Group Chat', 60) : clampStr(participants[0].display_name, 60),
+      memberIds: uniqueIds.slice(0, 10),
       adminIds: [me.id],
       memberProfiles,
       lastMessageText: '',
@@ -1917,7 +1919,103 @@ export async function createOrGetConversation(
     });
     return convId;
   } catch (err) {
+    if (err instanceof Error && err.message.includes('10 members')) throw err;
     handleFirestoreError(err, OperationType.WRITE, 'conversations');
+  }
+}
+
+export async function updateGroupChat(params: {
+  convId: string;
+  name?: string;
+  addMembers?: Array<{ id: string; username: string; display_name: string; avatar_url: string }>;
+  removeMemberId?: string;
+}): Promise<void> {
+  const convRef = doc(db, 'conversations', params.convId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(convRef);
+      if (!snap.exists()) throw new Error('Conversation not found.');
+      const data = snap.data() as Record<string, unknown>;
+      if (!data.isGroup) throw new Error('Only group chats can be edited.');
+
+      let memberIds = Array.isArray(data.memberIds) ? ([...(data.memberIds as string[])]) : [];
+      let adminIds = Array.isArray(data.adminIds) ? ([...(data.adminIds as string[])]) : [];
+      const memberProfiles = {
+        ...((data.memberProfiles as Record<string, { username: string; display_name: string; avatar_url: string }>) || {}),
+      };
+
+      if (params.addMembers && params.addMembers.length > 0) {
+        for (const m of params.addMembers) {
+          if (!memberIds.includes(m.id)) {
+            if (memberIds.length >= 10) {
+              throw new Error('Group chats can have up to 10 members.');
+            }
+            memberIds.push(m.id);
+          }
+          memberProfiles[m.id] = {
+            username: m.username,
+            display_name: m.display_name,
+            avatar_url: m.avatar_url,
+          };
+        }
+      }
+
+      if (params.removeMemberId) {
+        memberIds = memberIds.filter((id) => id !== params.removeMemberId);
+        adminIds = adminIds.filter((id) => id !== params.removeMemberId);
+        delete memberProfiles[params.removeMemberId];
+        if (memberIds.length > 0 && adminIds.length === 0) {
+          adminIds = [memberIds[0]];
+        }
+      }
+
+      if (memberIds.length > 10) {
+        throw new Error('Group chats can have up to 10 members.');
+      }
+
+      const patch: Record<string, unknown> = {
+        memberIds,
+        adminIds,
+        memberProfiles,
+        updatedAt: serverTimestamp(),
+      };
+      if (params.name !== undefined && params.name.trim()) {
+        patch.name = clampStr(params.name.trim(), 60);
+      }
+      tx.update(convRef, patch);
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('10 members') || err.message.includes('group'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `conversations/${params.convId}`);
+  }
+}
+
+export async function leaveGroupChat(convId: string, userId: string): Promise<void> {
+  const convRef = doc(db, 'conversations', convId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(convRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
+      if (!data.isGroup) return;
+      const memberIds = (Array.isArray(data.memberIds) ? (data.memberIds as string[]) : []).filter((id) => id !== userId);
+      let adminIds = (Array.isArray(data.adminIds) ? (data.adminIds as string[]) : []).filter((id) => id !== userId);
+      if (memberIds.length === 0) {
+        throw new Error('Cannot leave a group with no remaining members.');
+      }
+      if (adminIds.length === 0) {
+        adminIds = [memberIds[0]];
+      }
+      tx.update(convRef, {
+        memberIds,
+        adminIds,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `conversations/${convId}`);
   }
 }
 
@@ -1977,6 +2075,8 @@ export function subscribeMessages(
           conversation_id: convId,
           sender_id: String(m.senderId || ''),
           reply_to_id: m.replyToId ? String(m.replyToId) : null,
+          reply_to_username: m.replyToUsername ? String(m.replyToUsername) : undefined,
+          reply_to_text: m.replyToText ? String(m.replyToText) : undefined,
           text: String(m.text || ''),
           media_url: String(m.mediaUrl || ''),
           media_type: String(m.mediaType || ''),
@@ -2002,8 +2102,10 @@ export async function sendChatMessage(params: {
   sender: AuthUser;
   text: string;
   mediaUrl?: string;
-  mediaType?: string;
+  mediaType?: 'image' | 'video' | 'gif';
   replyToId?: string | null;
+  replyToUsername?: string;
+  replyToText?: string;
 }): Promise<void> {
   const msgId = makeId('msg');
   const cleanText = clampStr(params.text, 1000);
@@ -2024,14 +2126,25 @@ export async function sendChatMessage(params: {
     updatedAt: serverTimestamp(),
   };
   if (params.mediaUrl) payload.mediaUrl = clampStr(params.mediaUrl, 295000);
-  if (params.mediaType) payload.mediaType = clampStr(params.mediaType, 20);
+  if (params.mediaType) payload.mediaType = params.mediaType;
   if (params.replyToId) payload.replyToId = params.replyToId;
+  if (params.replyToUsername) payload.replyToUsername = clampStr(params.replyToUsername, 24);
+  if (params.replyToText) payload.replyToText = clampStr(params.replyToText, 200);
+
+  const previewLabel =
+    params.mediaType === 'gif'
+      ? '[GIF]'
+      : params.mediaType === 'video'
+      ? '[Video]'
+      : params.mediaType === 'image'
+      ? '[Photo]'
+      : '[Media]';
 
   try {
     const batch = writeBatch(db);
     batch.set(msgRef, payload);
     batch.update(convRef, {
-      lastMessageText: clampStr(cleanText || `[${params.mediaType || 'Media'}]`, 200),
+      lastMessageText: clampStr(cleanText || previewLabel, 200),
       lastMessageAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -2086,6 +2199,58 @@ export async function toggleChatReaction(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `conversations/${convId}/messages/${msg.id}`);
   }
+}
+
+export async function setTypingStatus(
+  convId: string,
+  user: AuthUser,
+  isTyping: boolean
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'conversations', convId, 'typing', user.id), {
+      userId: user.id,
+      username: clampStr(user.username || 'user', 24),
+      displayName: clampStr(user.display_name || 'User', 50),
+      isTyping,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore transient typing write errors (e.g. if user was removed or switched threads)
+  }
+}
+
+export function subscribeTyping(
+  convId: string,
+  currentUid: string,
+  onUpdate: (users: TypingUser[]) => void
+): () => void {
+  const q = query(collection(db, 'conversations', convId, 'typing'), limit(10));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const active: TypingUser[] = [];
+      snap.docs.forEach((d) => {
+        const t = d.data() as Record<string, unknown>;
+        const uid = String(t.userId || d.id);
+        if (uid === currentUid) return;
+        if (!t.isTyping) return;
+        const updatedAtMs =
+          t.updatedAt instanceof Timestamp
+            ? t.updatedAt.toMillis()
+            : Date.now();
+        active.push({
+          user_id: uid,
+          username: String(t.username || ''),
+          display_name: String(t.displayName || 'Someone'),
+          updated_at_ms: updatedAtMs,
+        });
+      });
+      onUpdate(active);
+    },
+    () => {
+      onUpdate([]);
+    }
+  );
 }
 
 // ---------- NOTIFICATIONS & FOLLOW REQUESTS ----------

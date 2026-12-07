@@ -239,6 +239,8 @@ export interface ChatMessage {
   conversation_id: string;
   sender_id: string;
   reply_to_id: string | null;
+  reply_to_username?: string;
+  reply_to_text?: string;
   text: string;
   media_url: string;
   media_type: string;
@@ -249,4 +251,11 @@ export interface ChatMessage {
   sender_display_name: string;
   sender_avatar_url: string;
   reactions: Record<string, string[]>;
+}
+
+export interface TypingUser {
+  user_id: string;
+  username: string;
+  display_name: string;
+  updated_at_ms: number;
 }

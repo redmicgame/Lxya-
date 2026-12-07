@@ -169,6 +169,8 @@
         "mediaUrl": { "type": "string", "maxLength": 300000 },
         "mediaType": { "type": "string", "maxLength": 20 },
         "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToUsername": { "type": "string", "maxLength": 24 },
+        "replyToText": { "type": "string", "maxLength": 200 },
         "isEdited": { "type": "boolean" },
         "isDeleted": { "type": "boolean" },
         "reactions": { "type": "object" },
@@ -176,6 +178,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["conversationId", "senderId", "senderUsername", "senderDisplayName", "text", "isEdited", "isDeleted", "createdAt", "updatedAt"]
+    },
+    "TypingStatus": {
+      "title": "TypingStatus",
+      "description": "Real-time typing indicator state per user in a conversation",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 24 },
+        "displayName": { "type": "string", "maxLength": 50 },
+        "isTyping": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "displayName", "isTyping", "updatedAt"]
     },
     "Community": {
       "title": "Community",
@@ -310,8 +325,9 @@
     "/wallets/{userId}/transactions/{txId}": { "schema": { "$ref": "#/entities/LaysTransaction" }, "description": "LAYS transaction ledger" },
     "/monetizationApplications/{appId}": { "schema": { "$ref": "#/entities/MonetizationApplication" }, "description": "Creator monetization applications" },
     "/settings/{settingId}": { "schema": { "type": "object" }, "description": "Global platform configuration" },
-    "/conversations/{convId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Direct & group chats" },
+    "/conversations/{convId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Direct & group chats (up to 10 members)" },
     "/conversations/{convId}/messages/{msgId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Messages inside a chat" },
+    "/conversations/{convId}/typing/{userId}": { "schema": { "$ref": "#/entities/TypingStatus" }, "description": "Real-time typing indicators inside a conversation" },
     "/communities/{communityId}": { "schema": { "$ref": "#/entities/Community" }, "description": "Creator communities" },
     "/communities/{communityId}/members/{userId}": { "schema": { "type": "object" }, "description": "Community memberships" },
     "/communities/{communityId}/chat/{msgId}": { "schema": { "type": "object" }, "description": "Community live chat messages" },
