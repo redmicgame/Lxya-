@@ -440,7 +440,7 @@ service cloud.firestore {
 
     // Public User Profiles & Isolated Subcollections
     match /users/{userId} {
-      allow get: if isValidId(userId) && (existing().status == 'active' || isOwner(userId) || isAdmin());
+      allow get: if isValidId(userId) && (existing().status in ['active', 'banned', 'suspended'] || isOwner(userId) || isAdmin());
       allow list: if existing().status == 'active' || isAdmin();
 
       allow create: if isValidId(userId)

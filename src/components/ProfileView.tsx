@@ -15,6 +15,7 @@ import {
   X,
   Check,
   Award,
+  Ban,
 } from 'lucide-react';
 import type { ActiveBadge, AuthUser, PostItem, PublicProfile } from '../types.ts';
 import { compressImageToDataUrl, formatCompactNumber } from '../lib/api.ts';
@@ -227,6 +228,22 @@ export function ProfileView({
     return (
       <div className="p-10 text-center rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-sm text-[#655E7A]">
         User not found.
+      </div>
+    );
+  }
+
+  if (profile.status === 'banned' || profile.status === 'suspended') {
+    return (
+      <div className="p-10 text-center rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] space-y-2.5">
+        <div className="w-12 h-12 rounded-2xl bg-rose-500/15 text-rose-500 flex items-center justify-center mx-auto">
+          <Ban className="w-6 h-6" />
+        </div>
+        <h2 className="font-display font-bold text-lg text-[#181424] dark:text-white">
+          @{profile.username} is currently {profile.status}
+        </h2>
+        <p className="text-xs text-[#655E7A] dark:text-[#9F97B8]">
+          This profile is not available.
+        </p>
       </div>
     );
   }

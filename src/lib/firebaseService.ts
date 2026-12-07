@@ -1051,6 +1051,44 @@ export async function fetchPublicProfile(
     const userSnap = await getDoc(doc(db, 'users', targetUid));
     if (!userSnap.exists()) return { profile: null, posts: [] };
     const u = userSnap.data() as Record<string, unknown>;
+    const accountStatus = String(u.status || 'active');
+
+    if (accountStatus === 'deactivated') {
+      return { profile: null, posts: [] };
+    }
+
+    if (accountStatus === 'banned' || accountStatus === 'suspended') {
+      return {
+        profile: {
+          id: targetUid,
+          username: String(u.username || clean),
+          display_name: String(u.username || clean),
+          bio: '',
+          website: '',
+          location: '',
+          avatar_url: '',
+          banner_url: '',
+          is_private: false,
+          pinned_post_id: null,
+          followers_count: 0,
+          following_count: 0,
+          total_likes_received: 0,
+          total_eligible_views: 0,
+          created_at: tsToIso(u.createdAt),
+          registration_number: Number(u.registrationNumber || 1),
+          role: 'user',
+          status: accountStatus,
+          earned_badges: [],
+          active_badge: 'none',
+          is_following: false,
+          is_requested: false,
+          is_blocked: false,
+          is_muted: false,
+          notifications_enabled: false,
+        },
+        posts: [],
+      };
+    }
 
     let isFollowing = false;
     let isRequested = false;
