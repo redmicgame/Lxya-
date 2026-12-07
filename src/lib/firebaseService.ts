@@ -33,7 +33,7 @@ import type {
   StoryItem,
 } from '../types.ts';
 
-export const ADMIN_BOOTSTRAP_EMAIL = 'hayub9968@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAIL = 'remixrollin@gmail.com';
 
 export interface MonetizationTier {
   minUsers: number;
@@ -2500,7 +2500,6 @@ export async function exportAccountArchive(user: AuthUser) {
 
 export async function checkIsAdmin(user: AuthUser): Promise<boolean> {
   if (user.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL && user.email_verified) return true;
-  if (user.role === 'admin' || user.role === 'ceo') return true;
   try {
     const snap = await getDoc(doc(db, 'admins', user.id));
     return snap.exists();
