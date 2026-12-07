@@ -1,0 +1,275 @@
+import React, { useEffect, useState } from 'react';
+import { Plus, X, Eye, Send } from 'lucide-react';
+import type { AuthUser, StoryItem } from '../types.ts';
+import { api, formatTimeAgo } from '../lib/api.ts';
+import { Avatar } from './Avatar.tsx';
+
+export function StoriesBar({
+  currentUser,
+  onRequireAuth,
+  onToast,
+}: {
+  currentUser: AuthUser | null;
+  onRequireAuth: () => void;
+  onToast: (msg: string) => void;
+}) {
+  const [stories, setStories] = useState<StoryItem[]>([]);
+  const [activeStory, setActiveStory] = useState<StoryItem | null>(null);
+  const [viewers, setViewers] = useState<Array<{ username: string; display_name: string; reaction: string }>>([]);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const [caption, setCaption] = useState('');
+  const [mediaUrl, setMediaUrl] = useState('');
+  const [mediaType, setMediaType] = useState<'image' | 'video' | 'text'>('text');
+  const [replyText, setReplyText] = useState('');
+
+  const loadStories = () => {
+    api
+      .get<{ stories: StoryItem[] }>('/api/stories')
+      .then((res) => setStories(res.stories))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadStories();
+  }, []);
+
+  const openStory = async (story: StoryItem) => {
+    setActiveStory(story);
+    setViewers([]);
+    if (currentUser) {
+      try {
+        const res = await api.post<{ viewers: Array<{ username: string; display_name: string; reaction: string }> }>(
+          `/api/stories/${story.id}/view`,
+          {}
+        );
+        setViewers(res.viewers || []);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const reactToStory = async (emoji: string) => {
+    if (!activeStory || !currentUser) return onRequireAuth();
+    await api.post(`/api/stories/${activeStory.id}/view`, { reaction: emoji });
+    onToast(`Reacted ${emoji} to @${activeStory.username}'s story`);
+  };
+
+  const replyToStory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeStory || !currentUser) return onRequireAuth();
+    if (!replyText.trim()) return;
+    try {
+      const conv = await api.post<{ conversationId: number }>('/api/messages/conversations', {
+        participantIds: [activeStory.user_id],
+      });
+      await api.post(`/api/messages/conversations/${conv.conversationId}/messages`, {
+        text: `Replied to your story: "${replyText.trim()}"`,
+      });
+      setReplyText('');
+      onToast(`Reply sent to @${activeStory.username}`);
+    } catch (err) {
+      onToast((err as Error).message);
+    }
+  };
+
+  const createStory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.post('/api/stories', {
+        caption,
+        media_url: mediaUrl,
+        media_type: mediaUrl ? mediaType : 'text',
+      });
+      setCaption('');
+      setMediaUrl('');
+      setCreateOpen(false);
+      loadStories();
+      onToast('24h Story published!');
+    } catch (err) {
+      onToast((err as Error).message);
+    }
+  };
+
+  const handleStoryFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isVid = file.type.startsWith('video/');
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setMediaUrl(reader.result);
+        setMediaType(isVid ? 'video' : 'image');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <>
+      <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl px-4 py-3.5">
+        <div className="flex items-center gap-4 overflow-x-auto pb-1">
+          <button
+            type="button"
+            onClick={() => (currentUser ? setCreateOpen(true) : onRequireAuth())}
+            className="flex flex-col items-center gap-1.5 shrink-0 group"
+          >
+            <div className="relative w-14 h-14 rounded-full bg-gradient-to-br from-[#7C5CFF]/15 to-[#F43F8E]/15 border-2 border-dashed border-[#7C5CFF] flex items-center justify-center group-hover:scale-105 transition-transform">
+              <Plus className="w-5 h-5 text-[#7C5CFF]" />
+            </div>
+            <span className="text-xs font-semibold text-[#655E7A] dark:text-[#9F97B8] whitespace-nowrap">
+              Your Story
+            </span>
+          </button>
+
+          {stories.map((story) => (
+            <button
+              key={story.id}
+              type="button"
+              onClick={() => openStory(story)}
+              className="flex flex-col items-center gap-1.5 shrink-0 group"
+            >
+              <div
+                className={`p-[2.5px] rounded-full ${
+                  story.viewer_seen
+                    ? 'bg-[#ECE8F6] dark:bg-[#2B2640]'
+                    : 'bg-gradient-to-tr from-[#7C5CFF] via-[#A855F7] to-[#F43F8E]'
+                }`}
+              >
+                <div className="p-0.5 rounded-full bg-white dark:bg-[#181526]">
+                  <Avatar src={story.avatar_url} name={story.display_name} size="md" />
+                </div>
+              </div>
+              <span className="text-xs font-semibold text-[#181424] dark:text-[#F6F4FF] max-w-[68px] truncate">
+                {story.username}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Story Viewer Modal */}
+      {activeStory && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="relative w-full max-w-sm rounded-3xl overflow-hidden bg-[#181526] text-white shadow-2xl border border-white/10">
+            <div className="flex items-center justify-between p-4 absolute top-0 inset-x-0 z-10 bg-gradient-to-b from-black/70 to-transparent">
+              <div className="flex items-center gap-2.5">
+                <Avatar src={activeStory.avatar_url} name={activeStory.display_name} size="sm" />
+                <div>
+                  <p className="text-sm font-bold leading-tight">{activeStory.display_name}</p>
+                  <p className="text-[11px] text-white/75">
+                    @{activeStory.username} · {formatTimeAgo(activeStory.created_at)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveStory(null)}
+                aria-label="Close story"
+                className="w-9 h-9 rounded-full bg-black/40 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className={`min-h-[420px] flex items-center justify-center bg-gradient-to-br ${activeStory.bg_gradient}`}>
+              {activeStory.media_url ? (
+                activeStory.media_type === 'video' ? (
+                  <video src={activeStory.media_url} controls autoPlay className="w-full h-[460px] object-cover" />
+                ) : (
+                  <img src={activeStory.media_url} alt={activeStory.caption} className="w-full h-[460px] object-cover" />
+                )
+              ) : (
+                <p className="px-8 text-center font-display text-2xl font-bold leading-snug">{activeStory.caption}</p>
+              )}
+            </div>
+
+            {activeStory.media_url && activeStory.caption && (
+              <div className="px-4 py-2.5 bg-black/60 text-sm text-white/95">{activeStory.caption}</div>
+            )}
+
+            <div className="p-3.5 bg-[#141122] space-y-2.5">
+              {currentUser?.id === activeStory.user_id && (
+                <div className="flex items-center justify-between text-xs text-white/75">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Eye className="w-3.5 h-3.5" /> {activeStory.views_count} views
+                  </span>
+                  {viewers.length > 0 && (
+                    <span>
+                      Seen by {viewers.slice(0, 3).map((v) => `@${v.username}`).join(', ')}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-1.5">
+                {['❤️', '🔥', '✨', '😂', '👏'].map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => reactToStory(em)}
+                    className="flex-1 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-base transition-colors"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={replyToStory} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder={`Reply to @${activeStory.username}...`}
+                  className="flex-1 px-3.5 py-2 rounded-2xl bg-white/10 text-sm text-white placeholder:text-white/50 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  aria-label="Send story reply"
+                  className="w-9 h-9 rounded-2xl bg-[#7C5CFF] flex items-center justify-center"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create Story Modal */}
+      {createOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={createStory}
+            className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-lg">Add 24h Story</h3>
+              <button type="button" onClick={() => setCreateOpen(false)} className="p-1.5 rounded-full">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <textarea
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              rows={3}
+              placeholder="Write a story note or caption..."
+              className="w-full px-4 py-3 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-sm"
+            />
+            <label className="block cursor-pointer text-center py-3 rounded-2xl border border-dashed border-[#7C5CFF] text-xs font-semibold text-[#7C5CFF]">
+              {mediaUrl ? 'Media attached (click to change)' : 'Upload Photo or Video Story'}
+              <input type="file" accept="image/*,video/*" onChange={handleStoryFile} className="hidden" />
+            </label>
+            <button
+              type="submit"
+              className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white font-bold text-sm"
+            >
+              Share Story
+            </button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}

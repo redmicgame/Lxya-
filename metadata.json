@@ -1,0 +1,6 @@
+{
+  "name": "LXYA",
+  "description": "LXYA (Laya) — A modern social media platform with Creator Rewards and the LAYS digital economy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
