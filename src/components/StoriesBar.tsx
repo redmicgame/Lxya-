@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, X, Eye, Send } from 'lucide-react';
+import { Plus, X, Eye, Send, Globe, Star } from 'lucide-react';
 import type { AuthUser, StoryItem } from '../types.ts';
 import { compressImageToDataUrl, formatTimeAgo, readSmallMediaAsDataUrl } from '../lib/api.ts';
 import {
@@ -28,6 +28,7 @@ export function StoriesBar({
   const [caption, setCaption] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
   const [mediaType, setMediaType] = useState<'image' | 'video' | 'text'>('text');
+  const [isCloseFriends, setIsCloseFriends] = useState(false);
   const [replyText, setReplyText] = useState('');
 
   const loadStories = () => {
@@ -92,12 +93,14 @@ export function StoriesBar({
         caption,
         mediaUrl,
         mediaType: mediaUrl ? mediaType : 'text',
+        isCloseFriends,
       });
       setCaption('');
       setMediaUrl('');
+      setIsCloseFriends(false);
       setCreateOpen(false);
       loadStories();
-      onToast('24h Story published!');
+      onToast(isCloseFriends ? 'Close Friends story shared!' : '24h Story published!');
     } catch (err) {
       onToast((err as Error).message);
     }
@@ -142,16 +145,28 @@ export function StoriesBar({
               onClick={() => openStory(story)}
               className="flex flex-col items-center gap-1.5 shrink-0 group"
             >
-              <div
-                className={`p-[2.5px] rounded-full ${
-                  story.viewer_seen
-                    ? 'bg-[#ECE8F6] dark:bg-[#2B2640]'
-                    : 'bg-gradient-to-tr from-[#7C5CFF] via-[#A855F7] to-[#F43F8E]'
-                }`}
-              >
-                <div className="p-0.5 rounded-full bg-white dark:bg-[#181526]">
-                  <Avatar src={story.avatar_url} name={story.display_name} size="md" />
+              <div className="relative">
+                <div
+                  className={`p-[2.5px] rounded-full ${
+                    story.viewer_seen
+                      ? 'bg-[#ECE8F6] dark:bg-[#2B2640]'
+                      : story.is_close_friends
+                      ? 'bg-gradient-to-tr from-emerald-400 via-teal-400 to-amber-400'
+                      : 'bg-gradient-to-tr from-[#7C5CFF] via-[#A855F7] to-[#F43F8E]'
+                  }`}
+                >
+                  <div className="p-0.5 rounded-full bg-white dark:bg-[#181526]">
+                    <Avatar src={story.avatar_url} name={story.display_name} size="md" />
+                  </div>
                 </div>
+                {story.is_close_friends && (
+                  <span
+                    title="Close Friends Story"
+                    className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-emerald-500 text-white border-2 border-white dark:border-[#181526] flex items-center justify-center"
+                  >
+                    <Star className="w-2.5 h-2.5 fill-current" />
+                  </span>
+                )}
               </div>
               <span className="text-xs font-semibold text-[#181424] dark:text-[#F6F4FF] max-w-[68px] truncate">
                 {story.username}
@@ -169,7 +184,14 @@ export function StoriesBar({
               <div className="flex items-center gap-2.5">
                 <Avatar src={activeStory.avatar_url} name={activeStory.display_name} size="sm" />
                 <div>
-                  <p className="text-sm font-bold leading-tight">{activeStory.display_name}</p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-bold leading-tight">{activeStory.display_name}</p>
+                    {activeStory.is_close_friends && (
+                      <span className="px-1.5 py-0.5 rounded-lg bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-0.5">
+                        <Star className="w-2.5 h-2.5 fill-current" /> Close Friends
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-white/75">
                     @{activeStory.username} · {formatTimeAgo(activeStory.created_at)}
                   </p>
@@ -273,11 +295,39 @@ export function StoriesBar({
               {mediaUrl ? 'Media attached (click to change)' : 'Upload Photo or Video Story'}
               <input type="file" accept="image/*,video/*" onChange={handleStoryFile} className="hidden" />
             </label>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#F4F1FC] dark:bg-[#231F36]">
+              <button
+                type="button"
+                onClick={() => setIsCloseFriends(false)}
+                className={`py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  !isCloseFriends
+                    ? 'bg-white dark:bg-[#181526] text-[#181424] dark:text-white shadow-sm'
+                    : 'text-[#655E7A] dark:text-[#9F97B8]'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" /> Everyone
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCloseFriends(true)}
+                className={`py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  isCloseFriends
+                    ? 'bg-emerald-500 text-white shadow-sm'
+                    : 'text-[#655E7A] dark:text-[#9F97B8]'
+                }`}
+              >
+                <Star className="w-3.5 h-3.5 fill-current" /> Close Friends
+              </button>
+            </div>
             <button
               type="submit"
-              className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E] text-white font-bold text-sm"
+              className={`w-full py-3 rounded-2xl text-white font-bold text-sm ${
+                isCloseFriends
+                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                  : 'bg-gradient-to-r from-[#7C5CFF] to-[#F43F8E]'
+              }`}
             >
-              Share Story
+              {isCloseFriends ? 'Share to Close Friends' : 'Share Story'}
             </button>
           </form>
         </div>

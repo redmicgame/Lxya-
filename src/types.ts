@@ -113,7 +113,8 @@ export interface PostItem {
   content_warning: string;
   is_short_video: boolean;
   poll: PollData | null;
-  status: 'published' | 'draft' | 'scheduled' | 'deleted';
+  status: 'published' | 'draft' | 'scheduled' | 'deleted' | 'close_friends';
+  is_close_friends?: boolean;
   scheduled_at: string | null;
   likes_count: number;
   comments_count: number;
@@ -168,7 +169,16 @@ export interface PublicProfile {
   is_requested: boolean;
   is_blocked: boolean;
   is_muted: boolean;
+  is_close_friend?: boolean;
   notifications_enabled: boolean;
+}
+
+export interface CloseFriendItem {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  created_at: string;
 }
 
 export interface StoryItem {
@@ -185,6 +195,7 @@ export interface StoryItem {
   display_name: string;
   avatar_url: string;
   viewer_seen: boolean;
+  is_close_friends?: boolean;
 }
 
 export interface CommunityItem {
@@ -226,6 +237,13 @@ export interface ConversationItem {
   admin_ids: string[];
   last_message_at: string;
   last_message_text: string;
+  last_message_sender_id: string;
+  last_read_at_by: Record<string, string>;
+  is_unread: boolean;
+  streak_count: number;
+  streak_last_date: string;
+  streak_today_date: string;
+  streak_today_senders: string[];
   members: Array<{
     user_id: string;
     username: string;

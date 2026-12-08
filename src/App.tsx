@@ -33,6 +33,7 @@ import {
   fetchExploreData,
   fetchPostsFeed,
   logoutFirebase,
+  subscribeConversations,
   subscribeNotifications,
 } from './lib/firebaseService.ts';
 import { LxyaWordmark, VerificationBadges } from './components/LxyaBrand.tsx';
@@ -130,14 +131,21 @@ export default function App() {
     return () => unsub();
   }, [refreshMe]);
 
-  // Real-time unread notification counter
+  // Real-time unread notification & DM counters
   useEffect(() => {
     if (!currentUser?.id) return;
-    const unsub = subscribeNotifications(currentUser.id, (items) => {
+    const unsubNotifs = subscribeNotifications(currentUser.id, (items) => {
       const unread = items.filter((n) => !n.is_read).length;
       setCurrentUser((prev) => (prev ? { ...prev, unread_notifications: unread } : prev));
     });
-    return () => unsub();
+    const unsubConvs = subscribeConversations(currentUser.id, (items) => {
+      const unreadDms = items.filter((c) => c.is_unread).length;
+      setCurrentUser((prev) => (prev ? { ...prev, unread_messages: unreadDms } : prev));
+    });
+    return () => {
+      unsubNotifs();
+      unsubConvs();
+    };
   }, [currentUser?.id]);
 
   // Discovery rail

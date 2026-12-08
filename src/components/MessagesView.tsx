@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  CheckCheck,
   ImagePlus,
   LogOut,
   Pencil,
@@ -10,6 +11,7 @@ import {
   Search,
   Send,
   SmilePlus,
+  Star,
   Trash2,
   UserPlus,
   Users,
@@ -18,10 +20,12 @@ import {
 import type { AuthUser, ChatMessage, ConversationItem, TypingUser } from '../types.ts';
 import { compressImageToDataUrl, formatTimeAgo, readSmallMediaAsDataUrl } from '../lib/api.ts';
 import {
+  checkCloseFriendPair,
   createOrGetConversation,
   deleteChatMessage,
   editChatMessage,
   leaveGroupChat,
+  markConversationRead,
   searchPlatform,
   sendChatMessage,
   setTypingStatus,
@@ -29,6 +33,7 @@ import {
   subscribeMessages,
   subscribeTyping,
   toggleChatReaction,
+  toggleCloseFriend,
   updateGroupChat,
 } from '../lib/firebaseService.ts';
 import { Avatar } from './Avatar.tsx';
@@ -119,6 +124,11 @@ export function MessagesView({
   const [addMemberResults, setAddMemberResults] = useState<
     Array<{ id: string; username: string; display_name: string; avatar_url: string }>
   >([]);
+
+  // Close Friends status cache keyed by other user's uid
+  const [cfPairMap, setCfPairMap] = useState<
+    Record<string, { isMyCloseFriend: boolean; hasAddedMe: boolean; areCloseFriends: boolean }>
+  >({});
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -229,6 +239,47 @@ export function MessagesView({
 
   const activeConv = conversations.find((c) => c.id === activeConvId) || null;
   const isGroupAdmin = Boolean(activeConv?.admin_ids.includes(currentUser.id));
+
+  // Load Close Friends pair status for 1:1 DM partners
+  useEffect(() => {
+    const partnerIds = Array.from(
+      new Set(
+        conversations
+          .filter((c) => !c.is_group)
+          .map((c) => c.members.find((m) => m.user_id !== currentUser.id)?.user_id)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    if (partnerIds.length === 0) return;
+    let cancelled = false;
+    Promise.all(
+      partnerIds.map(async (pid) => {
+        const res = await checkCloseFriendPair(currentUser.id, pid);
+        return [pid, res] as const;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      setCfPairMap((prev) => {
+        const next = { ...prev };
+        entries.forEach(([pid, res]) => {
+          next[pid] = res;
+        });
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversations, currentUser.id]);
+
+  // Automatically mark open thread as read when unread
+  useEffect(() => {
+    if (!activeConv || !activeConv.is_unread) return;
+    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
+    if (mobileShowThread || isDesktop) {
+      markConversationRead(activeConv.id, currentUser.id);
+    }
+  }, [activeConv?.id, activeConv?.is_unread, activeConv?.last_message_at, mobileShowThread, currentUser.id]);
 
   const handleTextChange = (value: string) => {
     setText(value);
@@ -454,47 +505,86 @@ export function MessagesView({
               No conversations yet. Click + to start a DM or group chat!
             </div>
           ) : (
-            filteredConversations.map((conv) => (
-              <button
-                key={conv.id}
-                type="button"
-                onClick={() => {
-                  setActiveConvId(conv.id);
-                  setMobileShowThread(true);
-                }}
-                className={`w-full p-3.5 text-left flex items-center gap-3 transition-colors ${
-                  activeConvId === conv.id
-                    ? 'bg-[#F4F1FC] dark:bg-[#231F36]'
-                    : 'hover:bg-[#F9F7FD] dark:hover:bg-[#1E1A30]'
-                }`}
-              >
-                {conv.is_group ? (
-                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#7C5CFF] to-[#F43F8E] text-white flex items-center justify-center shrink-0 ring-2 ring-[#ECE8F6] dark:ring-[#2B2640]">
-                    <Users className="w-5 h-5" />
+            filteredConversations.map((conv) => {
+              const otherMember = !conv.is_group
+                ? conv.members.find((m) => m.user_id !== currentUser.id)
+                : undefined;
+              const cfPair = otherMember ? cfPairMap[otherMember.user_id] : undefined;
+              const showStreak = Boolean(!conv.is_group && cfPair?.areCloseFriends && conv.streak_count > 0);
+
+              return (
+                <button
+                  key={conv.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveConvId(conv.id);
+                    setMobileShowThread(true);
+                    if (conv.is_unread) {
+                      markConversationRead(conv.id, currentUser.id);
+                    }
+                  }}
+                  className={`w-full p-3.5 text-left flex items-center gap-3 transition-colors ${
+                    activeConvId === conv.id
+                      ? 'bg-[#F4F1FC] dark:bg-[#231F36]'
+                      : conv.is_unread
+                      ? 'bg-[#F43F8E]/[0.04] hover:bg-[#F9F7FD] dark:hover:bg-[#1E1A30]'
+                      : 'hover:bg-[#F9F7FD] dark:hover:bg-[#1E1A30]'
+                  }`}
+                >
+                  <div className="relative shrink-0">
+                    {conv.is_group ? (
+                      <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#7C5CFF] to-[#F43F8E] text-white flex items-center justify-center ring-2 ring-[#ECE8F6] dark:ring-[#2B2640]">
+                        <Users className="w-5 h-5" />
+                      </div>
+                    ) : (
+                      <Avatar src={conv.avatar_url} name={conv.name} size="md" />
+                    )}
+                    {conv.is_unread && (
+                      <span
+                        title="Unread message"
+                        className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#F43F8E] ring-2 ring-white dark:ring-[#181526]"
+                      />
+                    )}
                   </div>
-                ) : (
-                  <Avatar src={conv.avatar_url} name={conv.name} size="md" />
-                )}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-bold text-sm truncate">{conv.name}</span>
-                      {conv.is_group && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-[#7C5CFF]/15 text-[#7C5CFF] text-[10px] font-bold shrink-0">
-                          {conv.members.length}/{MAX_GROUP_MEMBERS}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className={`text-sm truncate ${conv.is_unread ? 'font-extrabold text-[#181424] dark:text-white' : 'font-bold'}`}>
+                          {conv.name}
                         </span>
-                      )}
+                        {conv.is_group && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#7C5CFF]/15 text-[#7C5CFF] text-[10px] font-bold shrink-0">
+                            {conv.members.length}/{MAX_GROUP_MEMBERS}
+                          </span>
+                        )}
+                        {showStreak && (
+                          <span
+                            title="Close Friends daily streak"
+                            className="px-1.5 py-0.5 rounded-lg bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[10px] font-bold shrink-0 tabular-nums"
+                          >
+                            ⭐️ {conv.streak_count}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`text-[11px] ${conv.is_unread ? 'font-bold text-[#F43F8E]' : 'text-[#655E7A]'}`}>
+                          {formatTimeAgo(conv.last_message_at)}
+                        </span>
+                      </div>
                     </div>
-                    <span className="text-[11px] text-[#655E7A] shrink-0">
-                      {formatTimeAgo(conv.last_message_at)}
-                    </span>
+                    <p
+                      className={`text-xs truncate mt-0.5 ${
+                        conv.is_unread
+                          ? 'font-bold text-[#181424] dark:text-white'
+                          : 'text-[#655E7A] dark:text-[#9F97B8]'
+                      }`}
+                    >
+                      {conv.last_message_text || 'No messages yet'}
+                    </p>
                   </div>
-                  <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] truncate mt-0.5">
-                    {conv.last_message_text || 'No messages yet'}
-                  </p>
-                </div>
-              </button>
-            ))
+                </button>
+              );
+            })
           )}
         </div>
       </div>
@@ -534,18 +624,43 @@ export function MessagesView({
                   <Avatar src={activeConv.avatar_url} name={activeConv.name} size="sm" />
                 )}
                 <div className="min-w-0">
-                  <p className="font-bold text-sm truncate">{activeConv.name}</p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="font-bold text-sm truncate">{activeConv.name}</p>
+                    {!activeConv.is_group && (() => {
+                      const other = activeConv.members.find((m) => m.user_id !== currentUser.id);
+                      const cfPair = other ? cfPairMap[other.user_id] : undefined;
+                      if (!cfPair?.areCloseFriends) return null;
+                      return (
+                        <span
+                          title={
+                            activeConv.streak_count > 0
+                              ? `Close Friends streak: ${activeConv.streak_count} day${activeConv.streak_count === 1 ? '' : 's'} of mutual messaging`
+                              : 'Close Friends streak — both text once today to reach ⭐️ 1'
+                          }
+                          className="px-2 py-0.5 rounded-lg bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[11px] font-bold shrink-0 tabular-nums"
+                        >
+                          ⭐️ {activeConv.streak_count}
+                        </span>
+                      );
+                    })()}
+                  </div>
                   <p className="text-[11px] text-[#655E7A] dark:text-[#9F97B8]">
                     {activeTypers.length > 0
                       ? `${typingLabel}...`
                       : activeConv.is_group
                       ? `${activeConv.members.length} / ${MAX_GROUP_MEMBERS} members`
-                      : 'Direct message'}
+                      : (() => {
+                          const other = activeConv.members.find((m) => m.user_id !== currentUser.id);
+                          const cfPair = other ? cfPairMap[other.user_id] : undefined;
+                          return cfPair?.areCloseFriends
+                            ? 'Close Friends · Direct message'
+                            : 'Direct message';
+                        })()}
                   </p>
                 </div>
               </div>
 
-              {activeConv.is_group && (
+              {activeConv.is_group ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -558,7 +673,47 @@ export function MessagesView({
                   <Users className="w-3.5 h-3.5" />
                   Members ({activeConv.members.length}/{MAX_GROUP_MEMBERS})
                 </button>
-              )}
+              ) : (() => {
+                const other = activeConv.members.find((m) => m.user_id !== currentUser.id);
+                if (!other) return null;
+                const cfPair = cfPairMap[other.user_id];
+                const isMine = Boolean(cfPair?.isMyCloseFriend);
+                return (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const added = await toggleCloseFriend(currentUser, {
+                          id: other.user_id,
+                          username: other.username,
+                          display_name: other.display_name,
+                          avatar_url: other.avatar_url,
+                        });
+                        setCfPairMap((prev) => ({
+                          ...prev,
+                          [other.user_id]: {
+                            isMyCloseFriend: added,
+                            hasAddedMe: prev[other.user_id]?.hasAddedMe || false,
+                            areCloseFriends: added || Boolean(prev[other.user_id]?.hasAddedMe),
+                          },
+                        }));
+                        onToast(added ? `Added @${other.username} to Close Friends` : `Removed @${other.username} from Close Friends`);
+                      } catch (err) {
+                        onToast((err as Error).message);
+                      }
+                    }}
+                    title={isMine ? 'Remove from Close Friends' : 'Add to Close Friends for ⭐️ streaks'}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                      isMine
+                        ? 'bg-emerald-500 text-white'
+                        : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#655E7A] dark:text-[#9F97B8] hover:text-emerald-600'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${isMine ? 'fill-current' : 'text-emerald-500'}`} />
+                    {isMine ? 'Close Friend' : 'Close Friend'}
+                  </button>
+                );
+              })()}
             </div>
 
             {/* Messages Feed */}
@@ -775,15 +930,52 @@ export function MessagesView({
                       </div>
                     )}
 
-                    <span
-                      className={`text-[10px] text-[#655E7A] mt-0.5 inline-flex items-center gap-1 ${
-                        !isMine && activeConv.is_group ? 'ml-8' : ''
-                      }`}
-                    >
-                      {formatTimeAgo(m.created_at)}
-                      {m.is_edited && ' · edited'}
-                      {isMine && <Check className="w-3 h-3 text-[#7C5CFF]" />}
-                    </span>
+                    {(() => {
+                      const msgTimeMs = new Date(m.created_at).getTime();
+                      const readersCount = isMine
+                        ? activeConv.member_ids.filter((mid) => {
+                            if (mid === currentUser.id) return false;
+                            const readIso = activeConv.last_read_at_by?.[mid];
+                            return Boolean(readIso && new Date(readIso).getTime() >= msgTimeMs);
+                          }).length
+                        : 0;
+                      const isReadByRecipient = readersCount > 0;
+                      const isLastSent =
+                        isMine && messages.slice(messages.indexOf(m) + 1).every((next) => next.sender_id !== currentUser.id);
+
+                      return (
+                        <span
+                          className={`text-[10px] text-[#655E7A] mt-0.5 inline-flex items-center gap-1 ${
+                            !isMine && activeConv.is_group ? 'ml-8' : ''
+                          }`}
+                        >
+                          {formatTimeAgo(m.created_at)}
+                          {m.is_edited && ' · edited'}
+                          {isMine && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 font-semibold ${
+                                isReadByRecipient ? 'text-[#7C5CFF]' : 'text-[#655E7A] dark:text-[#9F97B8]'
+                              }`}
+                            >
+                              {isReadByRecipient ? (
+                                <CheckCheck className="w-3.5 h-3.5" />
+                              ) : (
+                                <Check className="w-3 h-3" />
+                              )}
+                              {isLastSent && (
+                                <span>
+                                  {isReadByRecipient
+                                    ? activeConv.is_group
+                                      ? `Read by ${readersCount}`
+                                      : 'Read'
+                                    : 'Unread'}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
                   </div>
                 );
               })}

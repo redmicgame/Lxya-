@@ -136,9 +136,9 @@ service cloud.firestore {
           'quoteSnippet', 'threadRootId', 'threadOrder', 'text', 'category',
           'location', 'linkUrl', 'contentWarning', 'isShortVideo', 'mediaUrls',
           'mediaTypes', 'pollQuestion', 'pollOptions', 'pollCounts', 'status',
-          'scheduledAt', 'likesCount', 'commentsCount', 'repostsCount',
-          'viewsCount', 'eligibleViewsCount', 'laysEarnedTenths', 'createdAt',
-          'updatedAt'
+          'allowedViewerIds', 'scheduledAt', 'likesCount', 'commentsCount',
+          'repostsCount', 'viewsCount', 'eligibleViewsCount', 'laysEarnedTenths',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.authorId)
         && data.authorUsername is string && data.authorUsername.size() >= 3 && data.authorUsername.size() <= 24
@@ -162,7 +162,9 @@ service cloud.firestore {
         && (!('pollQuestion' in data) || (data.pollQuestion is string && data.pollQuestion.size() <= 140))
         && (!('pollOptions' in data) || isValidStringArray(data.pollOptions, 4))
         && (!('pollCounts' in data) || data.pollCounts is map)
-        && data.status in ['published', 'draft', 'scheduled', 'deleted']
+        && data.status in ['published', 'draft', 'scheduled', 'deleted', 'close_friends']
+        && (!('allowedViewerIds' in data) || isValidStringArray(data.allowedViewerIds, 200))
+        && (data.status != 'close_friends' || ('allowedViewerIds' in data && data.allowedViewerIds.size() >= 1 && data.authorId in data.allowedViewerIds))
         && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 40))
         && data.likesCount is int && data.likesCount >= 0
         && data.commentsCount is int && data.commentsCount >= 0
@@ -224,7 +226,9 @@ service cloud.firestore {
       return data.keys().hasAll(['isGroup', 'memberIds', 'adminIds', 'createdBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'isGroup', 'name', 'memberIds', 'adminIds', 'memberProfiles',
-          'lastMessageText', 'lastMessageAt', 'createdBy', 'createdAt', 'updatedAt'
+          'lastMessageText', 'lastMessageAt', 'lastMessageSenderId', 'lastReadAtBy',
+          'streakCount', 'streakLastDate', 'streakTodayDate', 'streakTodaySenders',
+          'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.isGroup is bool
         && (!('name' in data) || (data.name is string && data.name.size() <= 60))
@@ -236,6 +240,12 @@ service cloud.firestore {
         && (!('memberProfiles' in data) || data.memberProfiles is map)
         && (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 200))
         && (!('lastMessageAt' in data) || data.lastMessageAt is timestamp)
+        && (!('lastMessageSenderId' in data) || (data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128))
+        && (!('lastReadAtBy' in data) || (data.lastReadAtBy is map && data.lastReadAtBy.size() <= 10))
+        && (!('streakCount' in data) || (data.streakCount is int && data.streakCount >= 0 && data.streakCount <= 100000))
+        && (!('streakLastDate' in data) || (data.streakLastDate is string && data.streakLastDate.size() <= 12))
+        && (!('streakTodayDate' in data) || (data.streakTodayDate is string && data.streakTodayDate.size() <= 12))
+        && (!('streakTodaySenders' in data) || isValidStringArray(data.streakTodaySenders, 2))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -314,6 +324,28 @@ service cloud.firestore {
         && data.mediaType in ['image', 'video', 'text']
         && (!('caption' in data) || (data.caption is string && data.caption.size() <= 240))
         && (!('bgGradient' in data) || (data.bgGradient is string && data.bgGradient.size() <= 80))
+        && data.viewsCount is int && data.viewsCount >= 0
+        && data.expiresAtMs is int && data.expiresAtMs > 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCloseFriendStory(data) {
+      return data.keys().hasAll(['authorId', 'username', 'displayName', 'mediaType', 'allowedViewerIds', 'viewsCount', 'expiresAtMs', 'createdAt'])
+        && data.keys().hasOnly([
+          'authorId', 'username', 'displayName', 'avatarUrl', 'mediaUrl',
+          'mediaType', 'caption', 'bgGradient', 'allowedViewerIds', 'viewsCount', 'expiresAtMs', 'createdAt'
+        ])
+        && isValidId(data.authorId)
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 50
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 300000))
+        && data.mediaType in ['image', 'video', 'text']
+        && (!('caption' in data) || (data.caption is string && data.caption.size() <= 240))
+        && (!('bgGradient' in data) || (data.bgGradient is string && data.bgGradient.size() <= 80))
+        && isValidStringArray(data.allowedViewerIds, 200)
+        && data.allowedViewerIds.size() >= 1
+        && data.authorId in data.allowedViewerIds
         && data.viewsCount is int && data.viewsCount >= 0
         && data.expiresAtMs is int && data.expiresAtMs > 0
         && data.createdAt is timestamp;
@@ -680,6 +712,22 @@ service cloud.firestore {
           && incoming().createdAt == request.time;
       }
 
+      match /closeFriends/{friendId} {
+        allow get: if isValidId(userId) && isValidId(friendId) && (isOwner(userId) || isOwner(friendId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(friendId)
+          && isVerifiedUser() && isOwner(userId) && friendId != userId
+          && incoming().keys().hasAll(['friendId', 'friendUsername', 'friendDisplayName', 'createdAt'])
+          && incoming().keys().hasOnly(['friendId', 'friendUsername', 'friendDisplayName', 'friendAvatarUrl', 'createdAt'])
+          && incoming().friendId == friendId
+          && incoming().friendUsername is string && incoming().friendUsername.size() <= 24
+          && incoming().friendDisplayName is string && incoming().friendDisplayName.size() <= 50
+          && (!('friendAvatarUrl' in incoming()) || (incoming().friendAvatarUrl is string && incoming().friendAvatarUrl.size() <= 300000))
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(friendId));
+        allow delete: if isValidId(userId) && isValidId(friendId) && isVerifiedUser() && (isOwner(userId) || isAdmin());
+      }
+
       // Notifications
       match /notifications/{notifId} {
         allow get: if isValidId(userId) && isValidId(notifId) && (isOwner(userId) || isAdmin());
@@ -709,10 +757,14 @@ service cloud.firestore {
     match /posts/{postId} {
       allow get: if isValidId(postId) && (
         existing().status == 'published' ||
+        (existing().status == 'close_friends' && isSignedIn() && 'allowedViewerIds' in existing() && request.auth.uid in existing().allowedViewerIds) ||
         (isSignedIn() && existing().authorId == request.auth.uid) ||
         isAdmin()
       );
-      allow list: if existing().status == 'published' || (isSignedIn() && existing().authorId == request.auth.uid) || isAdmin();
+      allow list: if existing().status == 'published'
+        || (isSignedIn() && existing().authorId == request.auth.uid)
+        || (isSignedIn() && 'allowedViewerIds' in existing() && request.auth.uid in existing().allowedViewerIds)
+        || isAdmin();
 
       allow create: if isValidId(postId)
         && isVerifiedUser()
@@ -737,7 +789,7 @@ service cloud.firestore {
         && existing().status != 'deleted'
         && (
           isAdmin() ||
-          // Author edits own post content/status
+          // Author edits own post content/status/close-friends audience
           (
             existing().authorId == request.auth.uid
             && incoming().likesCount == existing().likesCount
@@ -748,8 +800,8 @@ service cloud.firestore {
             && incoming().laysEarnedTenths == existing().laysEarnedTenths
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'text', 'contentWarning', 'linkUrl', 'location', 'status',
-              'scheduledAt', 'mediaUrls', 'mediaTypes', 'authorActiveBadge',
-              'authorDisplayName', 'authorAvatarUrl', 'updatedAt'
+              'allowedViewerIds', 'scheduledAt', 'mediaUrls', 'mediaTypes',
+              'authorActiveBadge', 'authorDisplayName', 'authorAvatarUrl', 'updatedAt'
             ])
           ) ||
           // Atomic like/unlike counter sync
@@ -1011,7 +1063,11 @@ service cloud.firestore {
           isAdmin() ||
           (
             request.auth.uid in existing().memberIds
-            && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageAt', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageText', 'lastMessageAt', 'lastMessageSenderId', 'lastReadAtBy',
+              'streakCount', 'streakLastDate', 'streakTodayDate', 'streakTodaySenders',
+              'updatedAt'
+            ])
           ) ||
           (
             request.auth.uid in existing().adminIds
@@ -1211,6 +1267,70 @@ service cloud.firestore {
           && (!('reaction' in incoming()) || (incoming().reaction is string && incoming().reaction.size() <= 16))
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/stories/$(storyId));
+        allow update: if isValidId(storyId) && isValidId(userId)
+          && isVerifiedUser() && isOwner(userId)
+          && incoming().keys().hasAll(['userId', 'createdAt'])
+          && incoming().keys().hasOnly(['userId', 'username', 'displayName', 'reaction', 'createdAt'])
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && (!('reaction' in incoming()) || (incoming().reaction is string && incoming().reaction.size() <= 16))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reaction']);
+      }
+    }
+
+    // 24-Hour Close Friends Stories
+    match /closeFriendStories/{storyId} {
+      allow get: if isValidId(storyId) && (
+        (isSignedIn() && request.auth.uid in existing().allowedViewerIds && existing().expiresAtMs > request.time.toMillis()) ||
+        (isSignedIn() && existing().authorId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if (isSignedIn() && request.auth.uid in existing().allowedViewerIds)
+        || (isSignedIn() && existing().authorId == request.auth.uid)
+        || isAdmin();
+      allow create: if isValidId(storyId)
+        && isVerifiedUser()
+        && isValidCloseFriendStory(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().viewsCount == 0
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(storyId)
+        && isVerifiedUser()
+        && isValidCloseFriendStory(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['allowedViewerIds'])
+          ) ||
+          (
+            request.auth.uid in existing().allowedViewerIds
+            && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
+            && incoming().viewsCount == existing().viewsCount + 1
+            && !exists(/databases/$(database)/documents/closeFriendStories/$(storyId)/views/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/closeFriendStories/$(storyId)/views/$(request.auth.uid))
+          )
+        );
+      allow delete: if isValidId(storyId) && isVerifiedUser() && (existing().authorId == request.auth.uid || isAdmin());
+
+      match /views/{userId} {
+        allow get: if isValidId(storyId) && isValidId(userId) && (
+          isOwner(userId) || isAdmin() || get(/databases/$(database)/documents/closeFriendStories/$(storyId)).data.authorId == request.auth.uid
+        );
+        allow list: if isSignedIn() && (get(/databases/$(database)/documents/closeFriendStories/$(storyId)).data.authorId == request.auth.uid || isAdmin());
+        allow create: if isValidId(storyId) && isValidId(userId)
+          && isVerifiedUser() && isOwner(userId)
+          && incoming().keys().hasAll(['userId', 'createdAt'])
+          && incoming().keys().hasOnly(['userId', 'username', 'displayName', 'reaction', 'createdAt'])
+          && incoming().userId == userId
+          && (!('username' in incoming()) || (incoming().username is string && incoming().username.size() <= 24))
+          && (!('displayName' in incoming()) || (incoming().displayName is string && incoming().displayName.size() <= 50))
+          && (!('reaction' in incoming()) || (incoming().reaction is string && incoming().reaction.size() <= 16))
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/closeFriendStories/$(storyId))
+          && request.auth.uid in get(/databases/$(database)/documents/closeFriendStories/$(storyId)).data.allowedViewerIds;
         allow update: if isValidId(storyId) && isValidId(userId)
           && isVerifiedUser() && isOwner(userId)
           && incoming().keys().hasAll(['userId', 'createdAt'])

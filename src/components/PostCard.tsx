@@ -17,6 +17,7 @@ import {
   Copy,
   Check,
   Send,
+  Star,
 } from 'lucide-react';
 import type { AuthUser, CommentItem, PostItem } from '../types.ts';
 import { formatCompactNumber, formatTimeAgo } from '../lib/api.ts';
@@ -84,7 +85,7 @@ export function PostCard({
 
   // Track genuine dwell view (800ms visible in viewport)
   useEffect(() => {
-    if (viewSentRef.current || post.status !== 'published' || !currentUser) return;
+    if (viewSentRef.current || (post.status !== 'published' && post.status !== 'close_friends') || !currentUser) return;
     if (currentUser.id === post.user_id) return;
     const el = cardRef.current;
     if (!el) return;
@@ -310,6 +311,11 @@ export function PostCard({
               <span className="text-xs text-[#655E7A] dark:text-[#9F97B8] tabular-nums">
                 {formatTimeAgo(post.created_at)}
               </span>
+              {(post.is_close_friends || post.status === 'close_friends') && (
+                <span className="px-2 py-0.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold inline-flex items-center gap-1">
+                  <Star className="w-3 h-3 fill-current" /> Close Friends
+                </span>
+              )}
               {post.edited_at && (
                 <span className="text-xs text-[#655E7A] dark:text-[#9F97B8]">(edited)</span>
               )}

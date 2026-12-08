@@ -8,7 +8,9 @@ import {
   Trash2,
   Clock,
   FileText,
+  Globe,
   Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import type { AuthUser, CommunityItem, PostItem } from '../types.ts';
@@ -48,6 +50,7 @@ export function PostComposer({
   const [linkUrl, setLinkUrl] = useState('');
   const [contentWarning, setContentWarning] = useState('');
   const [isShortVideo, setIsShortVideo] = useState(false);
+  const [isCloseFriends, setIsCloseFriends] = useState(false);
   const [communityId, setCommunityId] = useState<string | null>(null);
 
   const [media, setMedia] = useState<Array<{ media_type: 'image' | 'video' | 'gif'; url: string; alt_text: string }>>([]);
@@ -125,6 +128,7 @@ export function PostComposer({
         communityName: selectedComm?.name ?? null,
         quotePost: quotePost ?? null,
         isShortVideo,
+        isCloseFriends: status === 'published' ? isCloseFriends : false,
         pollQuestion: showPoll ? pollQuestion : '',
         pollOptions: showPoll ? pollOptions : [],
         media,
@@ -143,12 +147,13 @@ export function PostComposer({
       setPollOptions(['', '']);
       setThreadItems([]);
       setIsShortVideo(false);
+      setIsCloseFriends(false);
       setShowSchedule(false);
       onClearQuote?.();
 
       if (status === 'published') {
         onPostCreated(created);
-        onToast('Published to L✦YA!');
+        onToast(isCloseFriends ? 'Shared with your Close Friends!' : 'Published to L✦YA!');
       } else {
         onToast(status === 'draft' ? 'Saved to drafts' : 'Post scheduled!');
         loadQueue(status === 'draft' ? 'drafts' : 'scheduled');
@@ -194,12 +199,42 @@ export function PostComposer({
         <div className="flex items-start gap-3.5">
           <Avatar src={currentUser?.avatar_url} name={currentUser?.display_name || 'L'} size="md" />
           <div className="flex-1 min-w-0 space-y-3">
+            {/* Audience Selector */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-[#655E7A] dark:text-[#9F97B8]">Audience:</span>
+              <button
+                type="button"
+                onClick={() => setIsCloseFriends(false)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  !isCloseFriends
+                    ? 'bg-[#7C5CFF] text-white'
+                    : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#655E7A] dark:text-[#9F97B8]'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" /> Everyone
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCloseFriends(true)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  isCloseFriends
+                    ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/25'
+                    : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#655E7A] dark:text-[#9F97B8]'
+                }`}
+              >
+                <Star className="w-3.5 h-3.5 fill-current" /> Close Friends Only
+              </button>
+            </div>
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={4}
               maxLength={1000}
-              placeholder="Share what's on your mind, add #hashtags or @mention creators..."
+              placeholder={
+                isCloseFriends
+                  ? 'Share something just with your Close Friends...'
+                  : "Share what's on your mind, add #hashtags or @mention creators..."
+              }
               className="w-full px-4 py-3 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-[15px] focus:outline-none focus:ring-2 focus:ring-[#7C5CFF] resize-none"
             />
 

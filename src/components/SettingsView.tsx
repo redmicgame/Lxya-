@@ -1,16 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Sun, Moon, Monitor, Download, CheckCircle2, Award, Check } from 'lucide-react';
-import type { ActiveBadge, AuthUser } from '../types.ts';
+import { Sun, Moon, Monitor, Download, CheckCircle2, Award, Check, Star, Search, UserPlus, X } from 'lucide-react';
+import type { ActiveBadge, AuthUser, CloseFriendItem } from '../types.ts';
 import {
   deactivateMyAccount,
   exportAccountArchive,
   fetchBlockedAndMuted,
+  fetchCloseFriends,
+  searchPlatform,
   setActiveVerificationBadge,
   submitAppeal,
   toggleBlockUser,
+  toggleCloseFriend,
   toggleMuteUser,
   updatePrivacyAndPrefs,
 } from '../lib/firebaseService.ts';
+import { Avatar } from './Avatar.tsx';
 import { BADGE_META, VerificationBadges } from './LxyaBrand.tsx';
 
 export function SettingsView({
@@ -28,8 +32,13 @@ export function SettingsView({
   onLoggedOut: () => void;
   onToast: (msg: string) => void;
 }) {
-  const [section, setSection] = useState<'account' | 'privacy' | 'appearance' | 'notifications'>('account');
+  const [section, setSection] = useState<'account' | 'close_friends' | 'privacy' | 'appearance' | 'notifications'>('account');
   const [appealText, setAppealText] = useState('');
+
+  // Close Friends state
+  const [closeFriends, setCloseFriends] = useState<CloseFriendItem[]>([]);
+  const [cfSearch, setCfSearch] = useState('');
+  const [cfResults, setCfResults] = useState<Array<{ id: string; username: string; display_name: string; avatar_url: string }>>([]);
 
   // Privacy
   const [isPrivate, setIsPrivate] = useState(currentUser.is_private);
@@ -49,7 +58,22 @@ export function SettingsView({
     fetchBlockedAndMuted(currentUser.id)
       .then(setBlockedMuted)
       .catch(() => {});
+    fetchCloseFriends(currentUser.id)
+      .then(setCloseFriends)
+      .catch(() => {});
   }, [currentUser.id]);
+
+  useEffect(() => {
+    if (section !== 'close_friends') return;
+    searchPlatform({
+      queryText: cfSearch,
+      filter: 'accounts',
+      category: 'All',
+      viewerUid: currentUser.id,
+    })
+      .then((res) => setCfResults(res.accounts.filter((a) => a.id !== currentUser.id)))
+      .catch(() => {});
+  }, [section, cfSearch, currentUser.id]);
 
   const handleSelectBadge = async (choice: ActiveBadge) => {
     try {
@@ -92,18 +116,24 @@ export function SettingsView({
       <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-5">
         <h2 className="font-display font-bold text-xl mb-3">Settings & Privacy</h2>
         <div className="flex items-center gap-1.5 flex-wrap">
-          {(['account', 'privacy', 'appearance', 'notifications'] as const).map((s) => (
+          {([
+            { id: 'account', label: 'Account' },
+            { id: 'close_friends', label: 'Close Friends' },
+            { id: 'privacy', label: 'Privacy' },
+            { id: 'appearance', label: 'Appearance' },
+            { id: 'notifications', label: 'Notifications' },
+          ] as const).map((s) => (
             <button
-              key={s}
+              key={s.id}
               type="button"
-              onClick={() => setSection(s)}
-              className={`px-4 py-2 rounded-2xl text-xs font-bold capitalize transition-colors ${
-                section === s
+              onClick={() => setSection(s.id)}
+              className={`px-4 py-2 rounded-2xl text-xs font-bold transition-colors whitespace-nowrap ${
+                section === s.id
                   ? 'bg-[#7C5CFF] text-white'
                   : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#655E7A] dark:text-[#9F97B8]'
               }`}
             >
-              {s}
+              {s.label}
             </button>
           ))}
         </div>
@@ -221,6 +251,116 @@ export function SettingsView({
               >
                 Deactivate Account
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {section === 'close_friends' && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] rounded-3xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
+                  <Star className="w-4 h-4 fill-current" />
+                </span>
+                <div>
+                  <h3 className="font-display font-bold text-base">Close Friends ({closeFriends.length})</h3>
+                  <p className="text-xs text-[#655E7A] dark:text-[#9F97B8]">
+                    Share Close Friends stories, Close Friends posts, and earn daily DM ⭐️ streaks together.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {closeFriends.length === 0 ? (
+              <p className="text-xs text-[#655E7A] dark:text-[#9F97B8] py-2">
+                No Close Friends added yet. Search below or tap Close Friend on someone’s profile.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {closeFriends.map((cf) => (
+                  <div
+                    key={cf.user_id}
+                    className="flex items-center justify-between p-3 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36]"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Avatar src={cf.avatar_url} name={cf.display_name} size="sm" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold truncate">{cf.display_name}</p>
+                        <p className="text-xs text-[#655E7A] truncate">@{cf.username}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await toggleCloseFriend(currentUser, {
+                          id: cf.user_id,
+                          username: cf.username,
+                          display_name: cf.display_name,
+                          avatar_url: cf.avatar_url,
+                        });
+                        setCloseFriends((prev) => prev.filter((x) => x.user_id !== cf.user_id));
+                        onToast(`Removed @${cf.username} from Close Friends`);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#181526] border border-[#ECE8F6] dark:border-[#2B2640] text-xs font-bold text-rose-500 inline-flex items-center gap-1"
+                    >
+                      <X className="w-3.5 h-3.5" /> Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-[#ECE8F6] dark:border-[#2B2640] space-y-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#655E7A] absolute left-3.5 top-2.5" />
+                <input
+                  type="text"
+                  value={cfSearch}
+                  onChange={(e) => setCfSearch(e.target.value)}
+                  placeholder="Search people to add to Close Friends..."
+                  className="w-full pl-9 pr-3 py-2 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36] border border-[#ECE8F6] dark:border-[#2B2640] text-xs"
+                />
+              </div>
+              <div className="max-h-56 overflow-y-auto space-y-1.5">
+                {cfResults
+                  .filter((u) => !closeFriends.some((cf) => cf.user_id === u.id))
+                  .map((u) => (
+                    <div
+                      key={u.id}
+                      className="flex items-center justify-between p-2.5 rounded-2xl bg-[#F7F5FC] dark:bg-[#231F36]"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Avatar src={u.avatar_url} name={u.display_name} size="sm" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold truncate">{u.display_name}</p>
+                          <p className="text-xs text-[#655E7A] truncate">@{u.username}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await toggleCloseFriend(currentUser, u);
+                          setCloseFriends((prev) => [
+                            ...prev,
+                            {
+                              user_id: u.id,
+                              username: u.username,
+                              display_name: u.display_name,
+                              avatar_url: u.avatar_url,
+                              created_at: new Date().toISOString(),
+                            },
+                          ]);
+                          onToast(`Added @${u.username} to Close Friends!`);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" /> Add
+                      </button>
+                    </div>
+                  ))}
+              </div>
             </div>
           </div>
         </div>

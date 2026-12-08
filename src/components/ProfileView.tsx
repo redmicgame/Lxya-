@@ -16,6 +16,7 @@ import {
   Check,
   Award,
   Ban,
+  Star,
 } from 'lucide-react';
 import type { ActiveBadge, AuthUser, PostItem, PublicProfile } from '../types.ts';
 import { compressImageToDataUrl, formatCompactNumber } from '../lib/api.ts';
@@ -24,6 +25,7 @@ import {
   setActiveVerificationBadge,
   submitModerationReport,
   toggleBlockUser,
+  toggleCloseFriend,
   toggleFollowUser,
   toggleMuteUser,
   toggleUserNotify,
@@ -188,6 +190,23 @@ export function ProfileView({
     }
   };
 
+  const handleToggleCloseFriend = async () => {
+    if (!currentUser) return onRequireAuth();
+    if (!profile) return;
+    try {
+      const added = await toggleCloseFriend(currentUser, {
+        id: profile.id,
+        username: profile.username,
+        display_name: profile.display_name,
+        avatar_url: profile.avatar_url,
+      });
+      setProfile((p) => (p ? { ...p, is_close_friend: added } : null));
+      onToast(added ? `Added @${profile.username} to Close Friends` : `Removed @${profile.username} from Close Friends`);
+    } catch (err) {
+      onToast((err as Error).message);
+    }
+  };
+
   const handleBlock = async () => {
     if (!currentUser) return onRequireAuth();
     if (!profile) return;
@@ -294,6 +313,19 @@ export function ProfileView({
                     }`}
                   >
                     {profile.is_following ? 'Following' : profile.is_requested ? 'Requested' : 'Follow'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleCloseFriend}
+                    title={profile.is_close_friend ? 'Remove from Close Friends' : 'Add to Close Friends'}
+                    className={`px-3.5 h-10 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      profile.is_close_friend
+                        ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/25'
+                        : 'bg-[#F4F1FC] dark:bg-[#231F36] text-[#181424] dark:text-white'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${profile.is_close_friend ? 'fill-current' : 'text-emerald-500'}`} />
+                    {profile.is_close_friend ? 'Close Friend' : 'Close Friend'}
                   </button>
                   <button
                     type="button"

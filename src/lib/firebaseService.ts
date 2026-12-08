@@ -23,6 +23,7 @@ import type {
   AuthUser,
   BadgeType,
   ChatMessage,
+  CloseFriendItem,
   CommentItem,
   CommunityItem,
   ConversationItem,
@@ -89,6 +90,16 @@ function makeId(prefix = 'id'): string {
 
 function clampStr(v: string | undefined | null, max: number): string {
   return (v || '').trim().slice(0, max);
+}
+
+function getUtcDateKey(date = new Date()): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function getPrevUtcDateKey(dateKey: string): string {
+  const dt = new Date(`${dateKey}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
 }
 
 export async function signInWithGoogle(): Promise<FirebaseUser> {
@@ -394,6 +405,7 @@ function mapDocToPost(
     is_short_video: Boolean(d.isShortVideo),
     poll,
     status: (d.status as PostItem['status']) || 'published',
+    is_close_friends: d.status === 'close_friends',
     scheduled_at: d.scheduledAt ? String(d.scheduledAt) : null,
     likes_count: Number(d.likesCount || 0),
     comments_count: Number(d.commentsCount || 0),
@@ -477,10 +489,28 @@ export async function fetchPostsFeed(params: {
         .map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }))
         .filter((d) => d.data.status === targetStatus);
     } else {
-      const snap = await getDocs(
-        query(collection(db, 'posts'), where('status', '==', 'published'), limit(80))
-      );
-      rawDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+      const [pubSnap, cfSnap] = await Promise.all([
+        getDocs(query(collection(db, 'posts'), where('status', '==', 'published'), limit(80))),
+        viewerUid
+          ? getDocs(
+              query(collection(db, 'posts'), where('allowedViewerIds', 'array-contains', viewerUid), limit(40))
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const docMap = new Map<string, { id: string; data: Record<string, unknown> }>();
+      pubSnap.docs.forEach((d) => {
+        docMap.set(d.id, { id: d.id, data: d.data() as Record<string, unknown> });
+      });
+      if (cfSnap) {
+        cfSnap.docs.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          if (data.status === 'close_friends') {
+            docMap.set(d.id, { id: d.id, data });
+          }
+        });
+      }
+      rawDocs = Array.from(docMap.values());
 
       if (tab === 'shorts') {
         rawDocs = rawDocs.filter((d) => Boolean(d.data.isShortVideo));
@@ -489,7 +519,9 @@ export async function fetchPostsFeed(params: {
         const followSnap = await getDocs(query(collection(db, 'users', viewerUid, 'following'), limit(100)));
         const followingIds = new Set(followSnap.docs.map((f) => f.id));
         followingIds.add(viewerUid);
-        rawDocs = rawDocs.filter((d) => followingIds.has(String(d.data.authorId || '')));
+        rawDocs = rawDocs.filter(
+          (d) => followingIds.has(String(d.data.authorId || '')) || d.data.status === 'close_friends'
+        );
       }
     }
 
@@ -544,6 +576,7 @@ export async function createPost(params: {
   communityName?: string | null;
   quotePost?: PostItem | null;
   isShortVideo?: boolean;
+  isCloseFriends?: boolean;
   pollQuestion?: string;
   pollOptions?: string[];
   media: Array<{ media_type: 'image' | 'video' | 'gif'; url: string }>;
@@ -562,6 +595,14 @@ export async function createPost(params: {
   const cleanMediaTypes = params.media.slice(0, 4).map((m) => m.media_type);
   const cleanPollOptions = (params.pollOptions || []).map((o) => clampStr(o, 110)).filter(Boolean).slice(0, 4);
   const hasPoll = Boolean(params.pollQuestion?.trim()) && cleanPollOptions.length >= 2;
+  const isCloseFriendsPost = Boolean(params.isCloseFriends && params.status === 'published');
+  const finalStatus: PostItem['status'] = isCloseFriendsPost ? 'close_friends' : params.status;
+
+  let allowedViewerIds: string[] | undefined;
+  if (isCloseFriendsPost) {
+    const friends = await fetchCloseFriends(author.id);
+    allowedViewerIds = Array.from(new Set([author.id, ...friends.map((f) => f.user_id)])).slice(0, 200);
+  }
 
   const baseDoc: Record<string, unknown> = {
     authorId: author.id,
@@ -572,7 +613,8 @@ export async function createPost(params: {
     text: cleanText,
     category: clampStr(params.category || 'Lifestyle', 40),
     isShortVideo: Boolean(params.isShortVideo),
-    status: params.status,
+    status: finalStatus,
+    ...(allowedViewerIds ? { allowedViewerIds } : {}),
     likesCount: 0,
     commentsCount: 0,
     repostsCount: 0,
@@ -624,7 +666,8 @@ export async function createPost(params: {
         threadOrder: idx + 1,
         text: clampStr(item.text, 1000),
         category: clampStr(params.category || 'Lifestyle', 40),
-        status: params.status,
+        status: finalStatus,
+        ...(allowedViewerIds ? { allowedViewerIds } : {}),
         likesCount: 0,
         commentsCount: 0,
         repostsCount: 0,
@@ -808,7 +851,7 @@ export async function votePostPoll(postId: string, viewerUid: string, optionInde
 }
 
 export async function recordPostView(post: PostItem, viewerUid: string | null): Promise<boolean> {
-  if (!viewerUid || !post.id || post.user_id === viewerUid || post.status !== 'published') return false;
+  if (!viewerUid || !post.id || post.user_id === viewerUid || (post.status !== 'published' && post.status !== 'close_friends')) return false;
 
   const viewRef = doc(db, 'posts', post.id, 'views', viewerUid);
   const postRef = doc(db, 'posts', post.id);
@@ -1094,20 +1137,23 @@ export async function fetchPublicProfile(
     let isRequested = false;
     let isBlocked = false;
     let isMuted = false;
+    let isCloseFriend = false;
     let notificationsEnabled = false;
 
     if (viewerUid && viewerUid !== targetUid) {
-      const [followSnap, reqSnap, blockSnap, muteSnap, followingDoc] = await Promise.all([
+      const [followSnap, reqSnap, blockSnap, muteSnap, closeSnap, followingDoc] = await Promise.all([
         getDoc(doc(db, 'users', targetUid, 'followers', viewerUid)),
         getDoc(doc(db, 'users', targetUid, 'followRequests', viewerUid)),
         getDoc(doc(db, 'users', viewerUid, 'blocked', targetUid)),
         getDoc(doc(db, 'users', viewerUid, 'muted', targetUid)),
+        getDoc(doc(db, 'users', viewerUid, 'closeFriends', targetUid)),
         getDoc(doc(db, 'users', viewerUid, 'following', targetUid)),
       ]);
       isFollowing = followSnap.exists();
       isRequested = reqSnap.exists();
       isBlocked = blockSnap.exists();
       isMuted = muteSnap.exists();
+      isCloseFriend = closeSnap.exists();
       notificationsEnabled = followingDoc.exists()
         ? Boolean((followingDoc.data() as { notificationsEnabled?: boolean }).notificationsEnabled)
         : false;
@@ -1138,16 +1184,31 @@ export async function fetchPublicProfile(
       is_requested: isRequested,
       is_blocked: isBlocked,
       is_muted: isMuted,
+      is_close_friend: isCloseFriend,
       notifications_enabled: notificationsEnabled,
     };
 
     const canView = !profile.is_private || viewerUid === targetUid || isFollowing;
     if (!canView) return { profile, posts: [] };
 
-    const postsSnap = await getDocs(query(collection(db, 'posts'), where('authorId', '==', targetUid), limit(60)));
-    let raw = postsSnap.docs
-      .map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }))
-      .filter((d) => d.data.status === 'published');
+    const [pubPostsSnap, cfPostsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'posts'), where('authorId', '==', targetUid), where('status', '==', 'published'), limit(60))),
+      viewerUid
+        ? getDocs(
+            query(collection(db, 'posts'), where('authorId', '==', targetUid), where('allowedViewerIds', 'array-contains', viewerUid), limit(30))
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const rawMap = new Map<string, { id: string; data: Record<string, unknown> }>();
+    pubPostsSnap.docs.forEach((d) => rawMap.set(d.id, { id: d.id, data: d.data() as Record<string, unknown> }));
+    if (cfPostsSnap) {
+      cfPostsSnap.docs.forEach((d) => {
+        const data = d.data() as Record<string, unknown>;
+        if (data.status === 'close_friends') rawMap.set(d.id, { id: d.id, data });
+      });
+    }
+    let raw = Array.from(rawMap.values());
 
     if (tab === 'media') {
       raw = raw.filter((d) => Array.isArray(d.data.mediaUrls) && (d.data.mediaUrls as unknown[]).length > 0);
@@ -1388,6 +1449,93 @@ export async function toggleMuteUser(viewerUid: string, targetUid: string, targe
   }
 }
 
+export async function fetchCloseFriends(uid: string): Promise<CloseFriendItem[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'closeFriends'), limit(200)));
+    return snap.docs.map((d) => {
+      const f = d.data() as Record<string, unknown>;
+      return {
+        user_id: String(f.friendId || d.id),
+        username: String(f.friendUsername || ''),
+        display_name: String(f.friendDisplayName || ''),
+        avatar_url: String(f.friendAvatarUrl || ''),
+        created_at: tsToIso(f.createdAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/closeFriends`);
+  }
+}
+
+export async function checkCloseFriendPair(
+  viewerUid: string,
+  otherUid: string
+): Promise<{ isMyCloseFriend: boolean; hasAddedMe: boolean; areCloseFriends: boolean }> {
+  if (!viewerUid || !otherUid || viewerUid === otherUid) {
+    return { isMyCloseFriend: false, hasAddedMe: false, areCloseFriends: false };
+  }
+  const [mineSnap, theirsSnap] = await Promise.all([
+    getDoc(doc(db, 'users', viewerUid, 'closeFriends', otherUid)).catch(() => null),
+    getDoc(doc(db, 'users', otherUid, 'closeFriends', viewerUid)).catch(() => null),
+  ]);
+  const isMyCloseFriend = Boolean(mineSnap?.exists());
+  const hasAddedMe = Boolean(theirsSnap?.exists());
+  return {
+    isMyCloseFriend,
+    hasAddedMe,
+    areCloseFriends: isMyCloseFriend || hasAddedMe,
+  };
+}
+
+export async function toggleCloseFriend(
+  me: AuthUser,
+  target: { id: string; username: string; display_name: string; avatar_url: string }
+): Promise<boolean> {
+  if (!target.id || target.id === me.id) throw new Error('You cannot add yourself to Close Friends.');
+  const ref = doc(db, 'users', me.id, 'closeFriends', target.id);
+  try {
+    const snap = await getDoc(ref);
+    const added = !snap.exists();
+    if (snap.exists()) {
+      await deleteDoc(ref);
+    } else {
+      await setDoc(ref, {
+        friendId: target.id,
+        friendUsername: clampStr(target.username, 24),
+        friendDisplayName: clampStr(target.display_name, 50),
+        friendAvatarUrl: clampStr(target.avatar_url, 295000),
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    // Sync allowedViewerIds on caller's existing close_friends posts and active closeFriendStories
+    const updatedFriends = await fetchCloseFriends(me.id);
+    const allowedViewerIds = Array.from(new Set([me.id, ...updatedFriends.map((f) => f.user_id)])).slice(0, 200);
+    const [cfPostsSnap, cfStoriesSnap] = await Promise.all([
+      getDocs(query(collection(db, 'posts'), where('authorId', '==', me.id), where('status', '==', 'close_friends'), limit(50))).catch(() => null),
+      getDocs(query(collection(db, 'closeFriendStories'), where('authorId', '==', me.id), limit(30))).catch(() => null),
+    ]);
+
+    const batch = writeBatch(db);
+    let updatesCount = 0;
+    cfPostsSnap?.docs.forEach((d) => {
+      batch.update(d.ref, { allowedViewerIds, updatedAt: serverTimestamp() });
+      updatesCount++;
+    });
+    cfStoriesSnap?.docs.forEach((d) => {
+      batch.update(d.ref, { allowedViewerIds });
+      updatesCount++;
+    });
+    if (updatesCount > 0) {
+      await batch.commit();
+    }
+
+    return added;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${me.id}/closeFriends/${target.id}`);
+  }
+}
+
 // ---------- STORIES ----------
 
 const STORY_GRADIENTS = [
@@ -1396,39 +1544,56 @@ const STORY_GRADIENTS = [
   'from-fuchsia-500 via-rose-500 to-amber-400',
 ];
 
+const CLOSE_FRIEND_STORY_GRADIENT = 'from-emerald-500 via-teal-500 to-amber-400';
+
 export async function fetchStories(viewerUid: string | null): Promise<StoryItem[]> {
   try {
     const minExpiry = Date.now() + 60_000;
-    const snap = await getDocs(query(collection(db, 'stories'), where('expiresAtMs', '>', minExpiry), limit(40)));
-    const items = await Promise.all(
-      snap.docs.map(async (d) => {
-        const s = d.data() as Record<string, unknown>;
-        let seen = false;
-        if (viewerUid) {
-          try {
-            const vSnap = await getDoc(doc(db, 'stories', d.id, 'views', viewerUid));
-            seen = vSnap.exists();
-          } catch {
-            seen = false;
-          }
+    const [pubSnap, cfSnap] = await Promise.all([
+      getDocs(query(collection(db, 'stories'), where('expiresAtMs', '>', minExpiry), limit(40))),
+      viewerUid
+        ? getDocs(query(collection(db, 'closeFriendStories'), where('allowedViewerIds', 'array-contains', viewerUid), limit(40))).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const mapStoryDoc = async (d: { id: string; data: () => unknown }, isCloseFriends: boolean): Promise<StoryItem | null> => {
+      const s = d.data() as Record<string, unknown>;
+      const expiresAtMs = Number(s.expiresAtMs || 0);
+      if (expiresAtMs <= minExpiry) return null;
+      let seen = false;
+      if (viewerUid) {
+        try {
+          const colName = isCloseFriends ? 'closeFriendStories' : 'stories';
+          const vSnap = await getDoc(doc(db, colName, d.id, 'views', viewerUid));
+          seen = vSnap.exists();
+        } catch {
+          seen = false;
         }
-        return {
-          id: d.id,
-          user_id: String(s.authorId || ''),
-          media_url: String(s.mediaUrl || ''),
-          media_type: (s.mediaType as StoryItem['media_type']) || 'text',
-          caption: String(s.caption || ''),
-          bg_gradient: String(s.bgGradient || STORY_GRADIENTS[0]),
-          expires_at_ms: Number(s.expiresAtMs || 0),
-          views_count: Number(s.viewsCount || 0),
-          created_at: tsToIso(s.createdAt),
-          username: String(s.username || ''),
-          display_name: String(s.displayName || ''),
-          avatar_url: String(s.avatarUrl || ''),
-          viewer_seen: seen,
-        };
-      })
-    );
+      }
+      return {
+        id: d.id,
+        user_id: String(s.authorId || ''),
+        media_url: String(s.mediaUrl || ''),
+        media_type: (s.mediaType as StoryItem['media_type']) || 'text',
+        caption: String(s.caption || ''),
+        bg_gradient: String(s.bgGradient || (isCloseFriends ? CLOSE_FRIEND_STORY_GRADIENT : STORY_GRADIENTS[0])),
+        expires_at_ms: expiresAtMs,
+        views_count: Number(s.viewsCount || 0),
+        created_at: tsToIso(s.createdAt),
+        username: String(s.username || ''),
+        display_name: String(s.displayName || ''),
+        avatar_url: String(s.avatarUrl || ''),
+        viewer_seen: seen,
+        is_close_friends: isCloseFriends,
+      };
+    };
+
+    const [pubItems, cfItems] = await Promise.all([
+      Promise.all(pubSnap.docs.map((d) => mapStoryDoc(d, false))),
+      cfSnap ? Promise.all(cfSnap.docs.map((d) => mapStoryDoc(d, true))) : Promise.resolve([]),
+    ]);
+
+    const items = [...pubItems, ...cfItems].filter((x): x is StoryItem => x !== null);
     items.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     return items;
   } catch (err) {
@@ -1438,29 +1603,51 @@ export async function fetchStories(viewerUid: string | null): Promise<StoryItem[
 
 export async function createStory(
   author: AuthUser,
-  params: { caption: string; mediaUrl?: string; mediaType: 'image' | 'video' | 'text' }
+  params: { caption: string; mediaUrl?: string; mediaType: 'image' | 'video' | 'text'; isCloseFriends?: boolean }
 ): Promise<void> {
   if (!params.caption.trim() && !params.mediaUrl) {
     throw new Error('Add text or an image/video for your 24h story.');
   }
   const storyId = makeId('sty');
-  const gradient = STORY_GRADIENTS[Math.floor(Math.random() * STORY_GRADIENTS.length)];
+  const gradient = params.isCloseFriends
+    ? CLOSE_FRIEND_STORY_GRADIENT
+    : STORY_GRADIENTS[Math.floor(Math.random() * STORY_GRADIENTS.length)];
+
   try {
-    await setDoc(doc(db, 'stories', storyId), {
-      authorId: author.id,
-      username: author.username,
-      displayName: clampStr(author.display_name, 50),
-      avatarUrl: clampStr(author.avatar_url, 295000),
-      ...(params.mediaUrl ? { mediaUrl: clampStr(params.mediaUrl, 295000) } : {}),
-      mediaType: params.mediaUrl ? params.mediaType : 'text',
-      caption: clampStr(params.caption, 240),
-      bgGradient: gradient,
-      viewsCount: 0,
-      expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
-      createdAt: serverTimestamp(),
-    });
+    if (params.isCloseFriends) {
+      const friends = await fetchCloseFriends(author.id);
+      const allowedViewerIds = Array.from(new Set([author.id, ...friends.map((f) => f.user_id)])).slice(0, 200);
+      await setDoc(doc(db, 'closeFriendStories', storyId), {
+        authorId: author.id,
+        username: author.username,
+        displayName: clampStr(author.display_name, 50),
+        avatarUrl: clampStr(author.avatar_url, 295000),
+        ...(params.mediaUrl ? { mediaUrl: clampStr(params.mediaUrl, 295000) } : {}),
+        mediaType: params.mediaUrl ? params.mediaType : 'text',
+        caption: clampStr(params.caption, 240),
+        bgGradient: gradient,
+        allowedViewerIds,
+        viewsCount: 0,
+        expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'stories', storyId), {
+        authorId: author.id,
+        username: author.username,
+        displayName: clampStr(author.display_name, 50),
+        avatarUrl: clampStr(author.avatar_url, 295000),
+        ...(params.mediaUrl ? { mediaUrl: clampStr(params.mediaUrl, 295000) } : {}),
+        mediaType: params.mediaUrl ? params.mediaType : 'text',
+        caption: clampStr(params.caption, 240),
+        bgGradient: gradient,
+        viewsCount: 0,
+        expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
+        createdAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `stories/${storyId}`);
+    handleFirestoreError(err, OperationType.CREATE, `${params.isCloseFriends ? 'closeFriendStories' : 'stories'}/${storyId}`);
   }
 }
 
@@ -1470,8 +1657,9 @@ export async function viewStory(
   reaction?: string
 ): Promise<Array<{ username: string; display_name: string; reaction: string }>> {
   if (!viewer) return [];
-  const storyRef = doc(db, 'stories', story.id);
-  const viewRef = doc(db, 'stories', story.id, 'views', viewer.id);
+  const colName = story.is_close_friends ? 'closeFriendStories' : 'stories';
+  const storyRef = doc(db, colName, story.id);
+  const viewRef = doc(db, colName, story.id, 'views', viewer.id);
 
   try {
     const existing = await getDoc(viewRef);
@@ -1494,7 +1682,7 @@ export async function viewStory(
     }
 
     if (viewer.id === story.user_id) {
-      const viewsSnap = await getDocs(query(collection(db, 'stories', story.id, 'views'), limit(30)));
+      const viewsSnap = await getDocs(query(collection(db, colName, story.id, 'views'), limit(30)));
       return viewsSnap.docs.map((d) => {
         const v = d.data() as Record<string, unknown>;
         return {
@@ -1951,6 +2139,12 @@ export async function createOrGetConversation(
       adminIds: [me.id],
       memberProfiles,
       lastMessageText: '',
+      lastMessageSenderId: '',
+      lastReadAtBy: { [me.id]: serverTimestamp() },
+      streakCount: 0,
+      streakLastDate: '',
+      streakTodayDate: '',
+      streakTodaySenders: [],
       createdBy: me.id,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2065,6 +2259,9 @@ export function subscribeConversations(
   return onSnapshot(
     q,
     (snap) => {
+      const todayKey = getUtcDateKey();
+      const yesterdayKey = getPrevUtcDateKey(todayKey);
+
       const items: ConversationItem[] = snap.docs.map((d) => {
         const c = d.data() as Record<string, unknown>;
         const memberIds = Array.isArray(c.memberIds) ? (c.memberIds as string[]) : [];
@@ -2077,6 +2274,30 @@ export function subscribeConversations(
         }));
         const other = members.find((m) => m.user_id !== uid);
         const isGroup = Boolean(c.isGroup);
+
+        const rawReadMap = (c.lastReadAtBy as Record<string, unknown>) || {};
+        const lastReadAtBy: Record<string, string> = {};
+        Object.entries(rawReadMap).forEach(([k, v]) => {
+          if (v) lastReadAtBy[k] = tsToIso(v);
+        });
+
+        const lastMessageAtIso = c.lastMessageAt ? tsToIso(c.lastMessageAt) : '';
+        const lastMessageSenderId = String(c.lastMessageSenderId || '');
+        const myLastReadIso = lastReadAtBy[uid] || '';
+        const isUnread = Boolean(
+          lastMessageAtIso &&
+          lastMessageSenderId &&
+          lastMessageSenderId !== uid &&
+          (!myLastReadIso || new Date(lastMessageAtIso).getTime() > new Date(myLastReadIso).getTime())
+        );
+
+        const rawStreakCount = Number(c.streakCount || 0);
+        const streakLastDate = String(c.streakLastDate || '');
+        const effectiveStreakCount =
+          rawStreakCount > 0 && (streakLastDate === todayKey || streakLastDate === yesterdayKey)
+            ? rawStreakCount
+            : 0;
+
         return {
           id: d.id,
           is_group: isGroup,
@@ -2084,8 +2305,15 @@ export function subscribeConversations(
           avatar_url: isGroup ? '' : other?.avatar_url || '',
           member_ids: memberIds,
           admin_ids: Array.isArray(c.adminIds) ? (c.adminIds as string[]) : [],
-          last_message_at: tsToIso(c.lastMessageAt || c.updatedAt || c.createdAt),
+          last_message_at: lastMessageAtIso || tsToIso(c.updatedAt || c.createdAt),
           last_message_text: String(c.lastMessageText || ''),
+          last_message_sender_id: lastMessageSenderId,
+          last_read_at_by: lastReadAtBy,
+          is_unread: isUnread,
+          streak_count: effectiveStreakCount,
+          streak_last_date: streakLastDate,
+          streak_today_date: String(c.streakTodayDate || ''),
+          streak_today_senders: Array.isArray(c.streakTodaySenders) ? (c.streakTodaySenders as string[]) : [],
           members,
         };
       });
@@ -2096,6 +2324,18 @@ export function subscribeConversations(
       handleFirestoreError(err, OperationType.LIST, 'conversations');
     }
   );
+}
+
+export async function markConversationRead(convId: string, uid: string): Promise<void> {
+  if (!convId || !uid) return;
+  try {
+    await updateDoc(doc(db, 'conversations', convId), {
+      [`lastReadAtBy.${uid}`]: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking read receipt sync
+  }
 }
 
 export function subscribeMessages(
@@ -2179,14 +2419,74 @@ export async function sendChatMessage(params: {
       : '[Media]';
 
   try {
-    const batch = writeBatch(db);
-    batch.set(msgRef, payload);
-    batch.update(convRef, {
-      lastMessageText: clampStr(cleanText || previewLabel, 200),
-      lastMessageAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    // Peek conversation & check Close Friends relationship before transaction
+    const preSnap = await getDoc(convRef);
+    let areCloseFriends = false;
+    if (preSnap.exists()) {
+      const preData = preSnap.data() as { isGroup?: boolean; memberIds?: string[] };
+      const members = Array.isArray(preData.memberIds) ? preData.memberIds : [];
+      if (!preData.isGroup && members.length === 2) {
+        const otherId = members.find((id) => id !== params.sender.id);
+        if (otherId) {
+          const cfStatus = await checkCloseFriendPair(params.sender.id, otherId);
+          areCloseFriends = cfStatus.areCloseFriends;
+        }
+      }
+    }
+
+    const todayKey = getUtcDateKey();
+    const yesterdayKey = getPrevUtcDateKey(todayKey);
+
+    await runTransaction(db, async (tx) => {
+      const convSnap = await tx.get(convRef);
+      if (!convSnap.exists()) throw new Error('Conversation not found.');
+      const cData = convSnap.data() as Record<string, unknown>;
+      const isGroup = Boolean(cData.isGroup);
+
+      const convPatch: Record<string, unknown> = {
+        lastMessageText: clampStr(cleanText || previewLabel, 200),
+        lastMessageAt: serverTimestamp(),
+        lastMessageSenderId: params.sender.id,
+        [`lastReadAtBy.${params.sender.id}`]: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (!isGroup) {
+        const prevTodayDate = String(cData.streakTodayDate || '');
+        const prevSenders = Array.isArray(cData.streakTodaySenders)
+          ? (cData.streakTodaySenders as string[])
+          : [];
+        const nextTodaySenders =
+          prevTodayDate === todayKey
+            ? Array.from(new Set([...prevSenders, params.sender.id])).slice(0, 2)
+            : [params.sender.id];
+
+        let nextStreakCount = Number(cData.streakCount || 0);
+        let nextStreakLastDate = String(cData.streakLastDate || '');
+
+        if (areCloseFriends) {
+          if (nextStreakLastDate && nextStreakLastDate !== todayKey && nextStreakLastDate !== yesterdayKey) {
+            nextStreakCount = 0;
+            nextStreakLastDate = '';
+          }
+          if (nextTodaySenders.length >= 2 && nextStreakLastDate !== todayKey) {
+            nextStreakCount = nextStreakLastDate === yesterdayKey ? nextStreakCount + 1 : 1;
+            nextStreakLastDate = todayKey;
+          }
+        } else {
+          nextStreakCount = 0;
+          nextStreakLastDate = '';
+        }
+
+        convPatch.streakTodayDate = todayKey;
+        convPatch.streakTodaySenders = nextTodaySenders;
+        convPatch.streakCount = nextStreakCount;
+        convPatch.streakLastDate = nextStreakLastDate;
+      }
+
+      tx.set(msgRef, payload);
+      tx.update(convRef, convPatch);
     });
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `conversations/${params.convId}/messages/${msgId}`);
   }
